@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from classification_data import export_collection
+from visual_tracker.classification_data import export_collection
 
 
 def main(argv=None):

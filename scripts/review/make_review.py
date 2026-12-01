@@ -70,7 +70,7 @@ def frames_of(c):
 
 def predict_clip(model, dev, c, tracker):
     model.predictor = None
-    kw = dict(conf=0.35, tracker="bytetrack.yaml") if tracker == "default" else dict(conf=0.08, tracker=str(ROOT / "bytetrack_hold.yaml"))
+    kw = dict(conf=0.35, tracker="bytetrack.yaml") if tracker == "default" else dict(conf=0.08, tracker=str(ROOT / "configs/bytetrack_hold.yaml"))
     out = []
     for fr in frames_of(c):
         h, w = fr.shape[:2]

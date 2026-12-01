@@ -6,7 +6,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-import browser_feed as bf
+from visual_tracker import browser_feed as bf
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "operator"))
 from dashboard.app import Handler
 
 
@@ -37,7 +41,7 @@ class FeedTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.feed.put(self.jpeg, self.token)
         self.feed.put(self.jpeg, token)
-        with patch('browser_feed.time.monotonic', return_value=self.feed.updated + bf.MAX_AGE + 1):
+        with patch('visual_tracker.browser_feed.time.monotonic', return_value=self.feed.updated + bf.MAX_AGE + 1):
             self.assertIsNone(self.feed.read(0, timeout=0)[1])
 
     def test_invalid_and_oversized_jpeg(self):
@@ -47,7 +51,7 @@ class FeedTests(unittest.TestCase):
         huge = bytearray(self.jpeg)
         marker = huge.index(b'\xff\xc0')
         huge[marker + 5:marker + 7] = (30000).to_bytes(2, 'big')
-        with patch('browser_feed.cv2.imdecode') as decode:
+        with patch('visual_tracker.browser_feed.cv2.imdecode') as decode:
             with self.assertRaises(ValueError):
                 self.feed.put(bytes(huge), self.token)
             decode.assert_not_called()

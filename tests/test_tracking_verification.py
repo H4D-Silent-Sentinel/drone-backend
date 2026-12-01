@@ -19,7 +19,9 @@ class LiveIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False),
                                 backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)))
-        spec = importlib.util.spec_from_file_location('test_live_engine', Path(__file__).resolve().parents[1] / 'dashboard/live_engine.py')
+        spec = importlib.util.spec_from_file_location(
+            'test_live_engine',
+            Path(__file__).resolve().parents[2] / 'operator' / 'dashboard' / 'live_engine.py')
         cls.live = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'torch': torch, 'ultralytics': SimpleNamespace(YOLO=object)}), \
              patch('subprocess.run', return_value=SimpleNamespace(stderr='')):

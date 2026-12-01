@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from candidate_labels import DRONE_LABEL, LABELS, OTHER_LABEL
+from visual_tracker.candidate_labels import DRONE_LABEL, LABELS, OTHER_LABEL
 
 
 def validate_box(box):
@@ -187,7 +187,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def score_proposal(image_path, proposal, url):
     import cv2
-    from drone_verifier import crop_target
+    from visual_tracker.drone_verifier import crop_target
 
     frame = cv2.imread(str(image_path))
     if frame is None:

@@ -28,6 +28,9 @@ ap.add_argument("--det-conf", type=float, default=None, help="detector cutoff fe
 ap.add_argument("--videos", default="", help="comma list like video01,video07 (default: all)")
 ap.add_argument("--no-mp4", action="store_true")
 a = ap.parse_args()
+tracker = a.tracker
+if tracker in {"botsort_motion.yaml", "bytetrack_hold.yaml"} and not Path(tracker).exists():
+    tracker = str(Path(__file__).resolve().parents[2] / "configs" / tracker)
 FPS = 30.0
 ROOT = Path.home() / "yolo-datasets/dut-anti-uav/tracking"
 FR, GT = ROOT / "frames/Anti-UAV-Tracking-V0", ROOT / "gt/Anti-UAV-Tracking-V0GT"
@@ -61,7 +64,7 @@ for vdir in sorted(p for p in FR.iterdir() if p.is_dir() and (not ONLY or p.name
             if writer is None:
                 writer = cv2.VideoWriter(str(out_mp4 / f"{vdir.name}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), FPS, small.shape[1::-1])
             writer.write(small)
-        r = model.track(fr, persist=True, imgsz=a.imgsz, conf=a.det_conf or a.conf, device=dev, tracker=a.tracker, verbose=False)[0]
+        r = model.track(fr, persist=True, imgsz=a.imgsz, conf=a.det_conf or a.conf, device=dev, tracker=tracker, verbose=False)[0]
         boxes = [(b.xyxy[0].tolist(), float(b.conf), int(b.id) if b.id is not None else None) for b in r.boxes]
         visible = g[2] > 0 and g[3] > 0
         gbox = [g[0], g[1], g[0]+g[2], g[1]+g[3]] if visible else None

@@ -7,7 +7,9 @@ import sys
 
 from scripts.launch.check_requirements import main as check_requirements
 
-ROOT = Path(__file__).resolve().parents[2]
+TRACKER = Path(__file__).resolve().parents[2]
+OPERATOR = TRACKER.parent / "operator"
+ROOT = OPERATOR if (OPERATOR / "desktop").is_dir() else TRACKER
 
 
 def app_path(dist, system, machine):

@@ -1,0 +1,37 @@
+# Pursuer defaults — edit per airframe once FC is assigned.
+
+src_id: chaser-1
+control_hz: 30
+
+rf:
+  # Manual override: TBS Tango 2 internal Crossfire ↔ matching Crossfire RX
+  stick_protocol: crossfire
+  stick_band_mhz: 915   # 915 US / 868 EU — must match Tango 2 + RX firmware
+  # Status to operator: reuse ROAREE Jetson UDP; add RF tunnel only if needed
+  status_transport: udp_wifi
+  visual_port: 47010
+  cue_port: 47011
+
+modes:
+  min_lq: 50
+  stick_breakout: 0.25
+  lost_track_hold_s: 1.0
+  boot_mode: manual
+
+fc:
+  backend: null   # null | mavlink | msp | crsf
+  device: /dev/ttyACM0
+  baud: 115200
+
+pursuit:
+  desired_area_frac: 0.02
+  use_roll_for_x: false
+  yaw:  {kp: 0.7, ki: 0.0, kd: 0.05, deadband: 0.02, out_limit: 1.0}
+  pitch:{kp: 0.5, ki: 0.0, kd: 0.04, deadband: 0.02, out_limit: 0.8}
+  throttle: {kp: 0.4, ki: 0.0, kd: 0.03, deadband: 0.02, out_limit: 0.6}
+  forward: {kp: 0.5, ki: 0.0, kd: 0.05, deadband: 0.02, out_limit: 0.7}
+
+vision:
+  model: yolo11n.pt   # swap to Visual-Tracker best.pt on the Jetson
+  conf: 0.25
+  imgsz: 640

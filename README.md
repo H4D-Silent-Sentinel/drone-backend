@@ -1,6 +1,8 @@
-# Visual-Tracker
+# drone-backend
 
-Computer vision to track drones: YOLO11 detection + ByteTrack tracking. Uses Apple MPS, CUDA, or CPU for detection. The desktop app runs the tracker and dashboard on the same computer.
+This checkout is the on-drone backend (folder name drone-backend). The Python package is still `visual_tracker`. YOLO11 detection + ByteTrack tracking, plus `on_drone/` which turns a track into flight-controller stick commands. Uses Apple MPS, CUDA, or CPU for detection.
+
+The operator UI (dashboard, desktop window, phone page) is the sibling [operator](../operator) repo. It is not copied here. Acoustics stay in sentinel, the RD-03D radar stays in radar, fusion stays in roaree, and the TBS Tango 2 stays in tango (`tango fly` is the manual override).
 
 
 ## Desktop app
@@ -50,7 +52,7 @@ The build writes the app under `desktop/dist/`. Keep the bundle in the project t
 2. After you allow access, the desktop app opens the **Live** preview. Use **Stop camera** to turn it off or **Start camera** to turn it back on.
 3. Use the **Camera** menu above the preview to switch devices. It shows the names reported by the system, including a paired iPhone when macOS makes it available through Continuity Camera.
 
-If you previously denied access on macOS, enable **Visual Tracker** in **System Settings → Privacy & Security → Camera**, then reopen the app. On Windows, enable camera access for desktop apps in **Settings → Privacy & security → Camera**. Recorded clips remain available.
+If you previously denied access on macOS, enable **Visual Tracker** in **System Settings → Privacy & Security → Camera**, then reopen the app. On Windows, enable camera access for desktop apps in **Settings → Privacy & security → Camera**. For a phone camera on the same network, choose **Phone over Wi-Fi** in Live and open the displayed address on the phone. Allow camera access and tap **Start**.
 
 ## Prepare datasets and recorded clips
 
@@ -78,6 +80,8 @@ Run the commands below from the project root. The main tracker and VLM service s
 | `desktop/` | Shared Electron window and camera permissions |
 | `scripts/launch/` | Dependency checks and desktop launcher |
 | `native/` | Previous Mac camera launcher source |
+| `visual_tracker/` | Python tracking CLI, verification service, and shared modules |
+| `configs/` | BoT-SORT and ByteTrack presets |
 | `tests/` | Unit tests; browser checks and screenshots are in `tests/browser/` |
 
 ## Local VLM verification
@@ -88,18 +92,18 @@ On Apple Silicon, the default is **Qwen3.5-2B-4bit**, running locally through ML
 
 On Windows and other platforms, `--backend auto` selects Transformers/PyTorch with the upstream `Qwen/Qwen3.5-2B` checkpoint. It uses CUDA when available and falls back to CPU. The first launch downloads about 4.6 GB. CPU weights alone use about 9.1 GB of RAM before runtime overhead, and CPU verification may be slow. The Transformers path was smoke-tested with a small Qwen checkpoint on macOS. Production inference on Windows still needs a hardware check. [Pinned model files](https://huggingface.co/Qwen/Qwen3.5-2B/tree/15852e8c16360a2fea060d615a32b45270f8a8fc)
 
-To select a backend explicitly, pass `--backend mlx` or `--backend transformers` to `vlm_server.py`. The Transformers backend also accepts `--device auto`, `--device cpu`, or `--device cuda`. Install a CUDA-capable PyTorch build if GPU execution is required; the launcher does not install GPU drivers.
+To select a backend explicitly, pass `--backend mlx` or `--backend transformers` to `python -m visual_tracker.vlm_server`. The Transformers backend also accepts `--device auto`, `--device cpu`, or `--device cuda`. Install a CUDA-capable PyTorch build if GPU execution is required; the launcher does not install GPU drivers.
 
 The desktop app starts the scorer automatically. To run the browser dashboard or CLI manually, start the scorer in its own terminal.
 
 ```sh
-HF_HOME="$PWD/.venv/huggingface" .venv/bin/python vlm_server.py
+HF_HOME="$PWD/.venv/huggingface" .venv/bin/python -m visual_tracker.vlm_server
 ```
 
 Wait for `Scorer ready`. For the browser dashboard, run `.venv/bin/python dashboard/app.py`, open `http://localhost:8000`, and select **Live → Verify with local VLM**. For the command-line tracker, run the following in a second terminal.
 
 ```sh
-.venv/bin/python track.py --verify --model runs/train/dut_v3_n960/weights/best.pt --imgsz 960
+.venv/bin/python -m visual_tracker.track --verify --model runs/train/dut_v3_n960/weights/best.pt --imgsz 960
 # Add --source path/to/video.mp4 for a recorded clip.
 ```
 
@@ -143,9 +147,9 @@ The report compares YOLO-only false positives with the final VLM drone confirmat
 Open Terminal and paste the following:
 
 ```
-cd /path/to/Visual-Tracker
+cd /path/to/drone-backend
 source .venv/bin/activate
-python track.py
+python -m visual_tracker.track
 ```
 
 Press **q** in the video window to quit. The first webcam run asks for camera permission for Terminal: allow it, then run again.
@@ -154,11 +158,11 @@ Press **q** in the video window to quit. The first webcam run asks for camera pe
 
 | Command | Output |
 |---|---|
-| `python track.py` | Webcam, every object type |
-| `python track.py --drone-like` | Only bird, kite, airplane (closest to "drone" until we fine-tune) |
-| `python track.py --range --target-size 0.35 --hfov 70` | Show mil-relation range on each box |
-| `python track.py --source clip.mp4 --save` | Run on a video file, save the annotated video to `runs/` |
-| `python track.py --conf 0.5` | Stricter confidence cutoff (fewer false alarms, more misses) |
+| `python -m visual_tracker.track` | Webcam, every object type |
+| `python -m visual_tracker.track --drone-like` | Only bird, kite, airplane (closest to "drone" until we fine-tune) |
+| `python -m visual_tracker.track --range --target-size 0.35 --hfov 70` | Show mil-relation range on each box |
+| `python -m visual_tracker.track --source clip.mp4 --save` | Run on a video file, save the annotated video to `runs/` |
+| `python -m visual_tracker.track --conf 0.5` | Stricter confidence cutoff (fewer false alarms, more misses) |
 
 ## Notes
 
@@ -190,7 +194,7 @@ What it shows:
 - Bigger input (1280) finds small drones better; the bigger model (m) is 4x slower and no better on the small drone.
 - Next step: fine-tune on labeled drone images so it learns a real "drone" class.
 
-Footage sources (Wikimedia Commons): "BLM drone training (34216006294)" (BLM, public domain); "Demonstration of Unmanned aerial vehicle during Makers Party 2013, Bangalore" (CC BY-SA 3.0).
+Footage from Wikimedia Commons includes "BLM drone training (34216006294)" (BLM, public domain) and "Demonstration of Unmanned aerial vehicle during Makers Party 2013, Bangalore" (CC BY-SA 3.0).
 
 ## Trained drone model (Nov 16)
 
@@ -217,7 +221,7 @@ What changed:
 
 Run it:
 ```
-python track.py --model runs/train/dut_n960/weights/best.pt --imgsz 960 --source footage/blm_drone_training.webm
+python -m visual_tracker.track --model runs/train/dut_n960/weights/best.pt --imgsz 960 --source footage/blm_drone_training.webm
 python scripts/evaluate/eval_clips.py --model runs/train/dut_n960/weights/best.pt --imgsz 960
 ```
 (Don't add `--drone-like` with the trained model; that flag picks COCO classes.)
@@ -301,7 +305,7 @@ v2 = v1 trained 10 more passes with 2,100 COCO bird/kite photos marked "no drone
 - On the tracking clips v2 draws a box on something that is not the drone more often than v1 did. Not yet explained; check in Clip Review once per-frame files exist.
 - Per clip it is mixed: video17 (trees) 75.8% to 84.7%, video04 86.8% to 73.0%.
 
-### "Hold" tracker setting (`bytetrack_hold.yaml`, detector cutoff 0.08)
+### "Hold" tracker setting (`configs/bytetrack_hold.yaml`, detector cutoff 0.08)
 
 | v2, 10 held-out clips | default tracker | hold |
 |---|---|---|
@@ -353,11 +357,11 @@ v4 fixes manned aircraft but is slightly worse elsewhere, so v3 stays the defaul
 
 A hand-held phone or a camera on a moving drone shifts the whole picture every frame. ByteTrack predicts each drone's next position assuming a still camera, and the orange trail recorded raw screen positions, so both followed the camera instead of the drone.
 
-- **`botsort_motion.yaml`**: BoT-SORT with camera-motion compensation (sparse optical flow). Now the default tracker in Live ("Moving camera").
-- **`camera_motion.py`**: estimates the frame-to-frame shift/rotation/scale from background corners (the drone's box is skipped, RANSAC rejects other movers) and moves the old trail points with it. Live: "Correct for camera motion" (on by default).
+- **`configs/botsort_motion.yaml`**: BoT-SORT with camera-motion compensation (sparse optical flow). Now the default tracker in Live ("Moving camera").
+- **`visual_tracker/camera_motion.py`**: estimates the frame-to-frame shift/rotation/scale from background corners (the drone's box is skipped, RANSAC rejects other movers) and moves the old trail points with it. Live: "Correct for camera motion" (on by default).
 - **`scripts/evaluate/test_moving_camera.py`**: simulates a pan, tilt and hand shake by moving a crop window over held-out clips (true boxes shifted the same way) and compares trackers and trail error.
 
-v3 on the 10 held-out clips, real footage (`scripts/evaluate/test_tracking.py --tracker botsort_motion.yaml`):
+v3 on the 10 held-out clips, real footage (`scripts/evaluate/test_tracking.py --tracker configs/botsort_motion.yaml`):
 
 | | ByteTrack | BoT-SORT + camera correction |
 |---|---|---|

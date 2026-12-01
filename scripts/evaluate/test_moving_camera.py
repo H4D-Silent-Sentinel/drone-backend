@@ -20,7 +20,7 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from camera_motion import CameraMotion, apply
+from visual_tracker.camera_motion import CameraMotion, apply
 
 CROP = 2 / 3  # window size as a share of the frame
 TRAIL = 30
@@ -115,7 +115,7 @@ def main():
     model = YOLO(a.model)
     rows = []
     for clip in a.clips.split(","):
-        for tr in ("bytetrack.yaml", str(ROOT / "botsort_motion.yaml")):
+        for tr in ("bytetrack.yaml", str(ROOT / "configs/botsort_motion.yaml")):
             row = run(model, clip, tr, a.conf, a.imgsz, a.stride)
             rows.append(row)
             print(row, flush=True)

@@ -11,11 +11,11 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from vlm_server import (
+from visual_tracker.vlm_server import (
     CLASS_CODES, DEFAULT_MODEL, DEFAULT_REVISION, MAX_BODY_BYTES, PROMPT, CropScorer, MLXBackend,
     VerificationServer, code_token_ids, decode_crop, prompt_identity, select_label,
 )
-from candidate_labels import LABELS
+from visual_tracker.candidate_labels import LABELS
 
 
 def encoded_image(size=(48, 32), format="JPEG"):
@@ -94,7 +94,7 @@ class ScorerTests(unittest.TestCase):
             changed = args.copy()
             changed[index] = value
             self.assertNotEqual(original, prompt_identity(*changed))
-        with patch.dict("vlm_server.CLASS_CODES", {"A": "bird", "B": "drone"}):
+        with patch.dict("visual_tracker.vlm_server.CLASS_CODES", {"A": "bird", "B": "drone"}):
             self.assertNotEqual(original, prompt_identity(*args))
 
     def test_categorical_argmax_has_no_confidence_gate_and_exact_ties_prefer_other(self):
@@ -147,7 +147,7 @@ class ScorerTests(unittest.TestCase):
             "mlx_vlm.utils": SimpleNamespace(prepare_inputs=Mock(), should_add_special_tokens=Mock(return_value=True)),
         }
         backend = MLXBackend()
-        with patch.dict(sys.modules, modules), patch("vlm_server.version", return_value="test-version"):
+        with patch.dict(sys.modules, modules), patch("visual_tracker.vlm_server.version", return_value="test-version"):
             backend.load()
             backend.load()
         self.assertEqual(image_processor.size, {"shortest_edge": 1024, "longest_edge": 147456})
@@ -256,7 +256,7 @@ class HTTPTests(unittest.TestCase):
 
     def test_backend_failure_is_service_error_not_negative(self):
         self.backend.classify.side_effect = ValueError("backend failed")
-        with patch("vlm_server.logging.exception"):
+        with patch("visual_tracker.vlm_server.logging.exception"):
             status, result = self.request("POST", "/verify", json.dumps({"image": encoded_image()}), {"Content-Type": "application/json"})
         self.assertEqual(status, 503)
         self.assertIn("error", result)
