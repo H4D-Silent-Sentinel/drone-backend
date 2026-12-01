@@ -1,20 +1,25 @@
 /* Live: detector settings and cached verification results update while the clip plays. */
-const LV = {wired: false, sources: [], paused: false, timer: null};
+const LV = {wired: false, sources: [], paused: false, timer: null, startupCameraHandled: false};
 const lset = (k, v) => fetch(`/live/set?${k}=${encodeURIComponent(v)}`);
 const liveText = (id, text) => {if ($(id).textContent !== text) $(id).textContent = text};
-const lnice = s => s.replace('footage/dut/', 'Tracking: ').replace('footage/negatives/', 'No drone: ').replace('footage/ours/', 'Ours: ').replace('footage/', 'Demo: ').replace('camera:', 'Camera ').replace(/^phone$/, 'Phone over Wi-Fi (chaser-1, sends GPS + heading)');
+const lnice = s => s.replace('footage/dut/', 'Tracking: ').replace('footage/negatives/', 'No drone: ').replace('footage/ours/', 'Ours: ').replace('footage/', 'Demo: ').replace('camera:', 'Camera ').replace(/^browser$/, 'Webcam').replace(/^phone$/, 'Phone over Wi-Fi (chaser-1, sends GPS + heading)');
+const liveSourceName = source => (source === 'browser' && browserCamera.owner === 'live' && browserCamera.label)
+  || LV.cams?.[source] || lnice(source);
 async function liveEnter() {
   $('lvStatus').textContent = 'STARTING (loading the model)…';
+  $('lvCameraStart').onclick = liveCameraToggle;
   const d = await api('/live/sources');
   LV.sources = d.sources; LV.cams = d.camera_names || {};
-  const groups = [['Tracking test videos', s => s.includes('/dut/')], ['Demo flights', s => s.startsWith('footage/') && !/\/(dut|negatives|ours)\//.test(s)], ['No drone: birds and kites', s => s.includes('/negatives/')], ['Our footage', s => s.includes('/ours/')], ['Live cameras', s => s.startsWith('camera:')], ['Phone as the chaser drone', s => s === 'phone']];
-  $('lvSource').innerHTML = groups.map(([g, f]) => {const xs = d.sources.filter(f); return xs.length ? `<optgroup label="${g}">${xs.map(s => `<option value="${esc(s)}">${esc(LV.cams[s] ? LV.cams[s] + (/iphone|\(\d\) camera/i.test(LV.cams[s]) || !/macbook|facetime/i.test(LV.cams[s]) ? ' (phone)' : '') : lnice(s))}</option>`).join('')}</optgroup>` : ''}).join('');
+  const groups = [['Live cameras', s => s === 'browser' || s.startsWith('camera:')], ['Tracking test videos', s => s.includes('/dut/')], ['Demo flights', s => s.startsWith('footage/') && !/\/(dut|negatives|ours)\//.test(s)], ['No drone: birds and kites', s => s.includes('/negatives/')], ['Our footage', s => s.includes('/ours/')], ['Phone as the chaser drone', s => s === 'phone']];
+  $('lvSource').innerHTML = groups.map(([g, f]) => {const xs = d.sources.filter(f); return xs.length ? `<optgroup label="${g}">${xs.map(s => `<option value="${esc(s)}">${esc(liveSourceName(s))}</option>`).join('')}</optgroup>` : ''}).join('');
+  $('lvSource').value = d.source || d.sources[0];
   $('lvModel').innerHTML = d.models.map(m => `<option value="${m.id}" ${m.ok ? '' : 'disabled'}>${esc(m.label)}${m.ok ? '' : ' (not finished)'}</option>`).join('');
   if (d.training_active) $('lvNote').insertAdjacentHTML('beforeend', LV.warned ? '' : ' <span class="fa">▲ A training job is running; this view slows it down while it is open.</span>');
   LV.warned = true;
   if (!LV.wired) {
     LV.wired = true;
-    $('lvSource').onchange = e => lset('source', e.target.value);
+    $('lvSource').onchange = e => liveSource(e.target.value);
+    $('lvCamera').onchange = () => {if (browserCamera.owner === 'live') liveCameraStart()};
     $('lvModel').onchange = e => lset('model', e.target.value);
     $('lvConf').oninput = e => {$('lvConfV').textContent = (+e.target.value).toFixed(2); lset('conf', e.target.value)};
     $('lvImgsz').onchange = e => lset('imgsz', e.target.value);
@@ -31,17 +36,41 @@ async function liveEnter() {
     addEventListener('keydown', e => {if (TAB !== 'live' || inControl(e)) return;
       if (e.key === ' ') {e.preventDefault(); livePause()} else if (e.key === '[') liveStep(-1); else if (e.key === ']') liveStep(1); else if (e.key === 'r' || e.key === 'R') lset('restart', 1)});
   }
-  $('lvImg').src = '/live/stream.mjpg?' + Date.now();
+  if (TAB !== 'live') return;
+  liveStream();
   clearTimeout(LV.timer); liveTick();
+  const picker = $('lvCamera');
+  const devices = browserCamera.devices(picker).catch(() => {});
+  if (!window.visualTrackerDesktop?.cameraApproved || LV.startupCameraHandled) return;
+  LV.startupCameraHandled = true;
+  const cameraGeneration = browserCamera.generation;
+  await devices;
+  if (TAB !== 'live' || $('lvSource').value !== 'browser' || browserCamera.owner ||
+      browserCamera.generation !== cameraGeneration) return;
+  const builtIn = [...picker.options].find(option => /^(FaceTime|MacBook)\b/i.test(option.text));
+  if (!picker.value && builtIn) picker.value = builtIn.value;
+  await liveCameraStart();
 }
 function liveHoldNote(t) {
   const hold = t === 'hold';
   $('lvConf').disabled = hold;
   $('lvConfV').textContent = hold ? 'set by Hold: 0.35 to start a track, 0.08 to keep one' : (+$('lvConf').value).toFixed(2);
 }
-function liveLeave() {$('lvImg').removeAttribute('src'); clearTimeout(LV.timer)}
+function liveLeave() {if (browserCamera.owner === 'live') browserCamera.stop(); $('lvImg').removeAttribute('src'); clearTimeout(LV.timer)}
 function livePause() {LV.paused = !LV.paused; $('lvPause').textContent = LV.paused ? '▶ Resume' : '❚❚ Pause'; lset('paused', LV.paused)}
-function liveStep(d) {const f = LV.sources.filter(s => !s.startsWith('camera:') && s !== 'phone'); if (!f.length) return; let i = f.indexOf($('lvSource').value); i = (i + d + f.length) % f.length; $('lvSource').value = f[i]; lset('source', f[i])}
+function liveStream() {if (!$('lvImg').src) $('lvImg').src = '/live/stream.mjpg?' + Date.now()}
+function liveSource(source) {
+  if (browserCamera.owner === 'live') browserCamera.stop();
+  $('lvSource').value = source;
+  lset('source', source);
+  liveStream();
+}
+function liveStep(d) {
+  const clips = LV.sources.filter(s => s.startsWith('footage/'));
+  if (!clips.length) return;
+  const index = clips.indexOf($('lvSource').value);
+  liveSource(clips[(index + d + clips.length) % clips.length]);
+}
 function lvCanvas(c) {const r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1; if (c.width !== Math.round(r.width * dpr)) {c.width = Math.round(r.width * dpr); c.height = Math.round(+c.getAttribute('height') * dpr)} return dpr}
 const LINK_FIELDS = [['lvYaw', 'yaw'], ['lvPitch', 'pitch'], ['lvLat', 'cam_lat'], ['lvLon', 'cam_lon'], ['lvAlt', 'cam_alt']];
 function liveLink(s) {
@@ -77,11 +106,12 @@ async function liveTick() {
       const status = s.status === 'LOCKED' && !locked ? 'UNVERIFIED' : s.status;
       const verdicts = {confirmed: 'Drone detected', rejected: 'Drone not detected', pending: 'Checking for drone', uncertain: 'Unable to check', error: 'Unable to check', unverified: v.error ? 'Unable to check' : 'Checking for drone'};
       const verdict = !enabled ? 'Verification off' : !p ? 'Drone not detected' : verdicts[v.status] || 'Checking for drone';
-      const words = {LOCKED: 'Drone detected', COASTING: enabled ? verdict : 'Coasting (just lost it)', SEARCHING: enabled ? verdict : 'Searching', REVIEWING: 'Checking for drone', FALSE_REVIEW: 'Drone not detected', UNVERIFIED: verdict, VERIFY_ERROR: 'Unable to check', IDLE: 'Starting…', NO_CAMERA: 'No camera picture', WAITING_PHONE: 'Waiting for the phone'};
+      const words = {LOCKED: 'Drone detected', COASTING: enabled ? verdict : 'Coasting (just lost it)', SEARCHING: enabled ? verdict : 'Searching', REVIEWING: 'Checking for drone', FALSE_REVIEW: 'Drone not detected', UNVERIFIED: verdict, VERIFY_ERROR: 'Unable to check', IDLE: 'Starting…', NO_CAMERA: 'No camera picture', WAITING_PHONE: 'Waiting for the phone', WAITING_CAMERA: 'Waiting for camera'};
       const el = $('lvStatus'); el.classList.toggle('locked', locked && !s.settings.paused); liveText('lvStatus', s.settings.paused ? '❚❚ PAUSED' : (words[status] || status));
-      $('lvErr').hidden = !s.error; $('lvErr').textContent = s.error ? '✕ ' + s.error : '';
+      const error = status === 'WAITING_CAMERA' && browserCamera.owner === 'live' ? '' : s.error;
+      $('lvErr').hidden = !error; $('lvErr').textContent = error ? '✕ ' + error : '';
       el.style.color = s.settings.paused ? 'var(--muted)' : locked ? 'var(--ok)' : status === 'FALSE_REVIEW' || status === 'SEARCHING' && !p ? 'var(--miss)' : 'var(--muted)';
-      $('lvTitle').textContent = LV.cams[s.settings.source] || lnice(s.settings.source);
+      $('lvTitle').textContent = liveSourceName(s.settings.source);
       if (document.activeElement !== $('lvTracker') && $('lvTracker').value !== s.settings.tracker) {$('lvTracker').value = s.settings.tracker; liveHoldNote(s.settings.tracker)}
       for (const [id, k] of [['lvSource', 'source'], ['lvModel', 'model']]) if (document.activeElement !== $(id) && $(id).value !== s.settings[k]) $(id).value = s.settings[k];
       if (document.activeElement !== $('lvVerify')) $('lvVerify').checked = enabled;
@@ -111,4 +141,27 @@ async function liveTick() {
     }
   } catch (e) {$('lvStatus').classList.remove('locked'); $('lvStatus').style.color = 'var(--muted)'; liveText('lvStatus', 'Unable to check'); $('lvVerification').dataset.status = 'error'; liveText('lvVerdict', 'Unable to check'); liveText('lvVerificationNote', 'Server offline. The latest result is unavailable.'); $('lvObjectLabel').hidden = true; liveText('lvObjectLabel', '')}
   LV.timer = setTimeout(liveTick, 150);
+}
+
+function liveCameraState(message, active, pending) {
+  $('lvCameraStatus').textContent = message;
+  $('lvCameraStart').textContent = active || pending ? 'Stop camera' : 'Start camera';
+  const webcam = [...$('lvSource').options].find(option => option.value === 'browser');
+  if (webcam) webcam.textContent = liveSourceName('browser');
+  if (!active && !pending && $('lvSource').value === 'browser') $('lvImg').removeAttribute('src');
+}
+async function liveCameraStart() {
+  if (browserCamera.owner === 'collect' && (C.recording || C.recordingPending)) {
+    liveCameraState('Finish the recording in Collect to switch the camera to Live.', false, false);
+    return;
+  }
+  const ok = await browserCamera.start('live', $('lvCamera'), liveCameraState);
+  if (!ok || browserCamera.owner !== 'live' || TAB !== 'live') return;
+  $('lvSource').value = 'browser'; LV.paused = false; $('lvPause').textContent = '❚❚ Pause';
+  fetch('/live/set?source=browser&paused=false&restart=1').catch(() => {});
+  liveStream();
+}
+function liveCameraToggle() {
+  LV.startupCameraHandled = true;
+  if (browserCamera.owner === 'live') browserCamera.stop(); else liveCameraStart();
 }

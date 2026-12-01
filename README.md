@@ -1,18 +1,68 @@
 # Visual-Tracker
 
-Computer vision to track drones: YOLO11 detection + ByteTrack tracking. Runs on the Mac's GPU (Apple "mps") and will use CUDA on the Jetson.
+Computer vision to track drones: YOLO11 detection + ByteTrack tracking. Uses Apple MPS, CUDA, or CPU for detection. The desktop app runs the tracker and dashboard on the same computer.
 
 
-## Setup (fresh clone)
+## Desktop app
 
+Visual Tracker opens in its own window on macOS, Windows, and Linux. The same Electron app starts the Python dashboard and verification service, connects to them over loopback, and stops them when the window closes. Camera frames are processed locally.
+
+### Open Visual Tracker
+
+Once the desktop app is built, launch it from the project folder.
+
+- **macOS** — Double-click **Start Tracker.command**.
+- **Windows** — Double-click **Start Tracker.bat**.
+- **Linux** — Run `.venv/bin/python -m scripts.launch.start_desktop`.
+
+### Build from a fresh clone
+
+Install Python 3.12 and Node.js 22.12 or newer. From the project root, create the Python environment for your platform.
+
+On macOS and Linux:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 ```
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+On Windows in Command Prompt:
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Build the desktop app on the operating system where you will use it.
+
+```sh
+cd desktop
+npm ci
+npm run package
+cd ..
+```
+
+The build writes the app under `desktop/dist/`. Keep the bundle in the project tree so it can find `.venv` and the model files. The app window can open before the local verification model finishes loading.
+
+### Camera permissions
+
+1. Allow camera access when Visual Tracker starts. On macOS, the first request uses the system prompt. Once macOS has granted access, Visual Tracker shows its own startup choice. Windows and Linux use the app's startup choice.
+2. After you allow access, the desktop app opens the **Live** preview. Use **Stop camera** to turn it off or **Start camera** to turn it back on.
+3. Use the **Camera** menu above the preview to switch devices. It shows the names reported by the system, including a paired iPhone when macOS makes it available through Continuity Camera.
+
+If you previously denied access on macOS, enable **Visual Tracker** in **System Settings → Privacy & Security → Camera**, then reopen the app. On Windows, enable camera access for desktop apps in **Settings → Privacy & security → Camera**. Recorded clips and the separate phone-over-Wi-Fi source remain available.
+
+## Prepare datasets and recorded clips
+
+Run these commands from the project root after setting up `.venv`. Datasets and clips are optional for live webcam tracking.
+
+```sh
 .venv/bin/python scripts/data/prepare_dut.py            # needs the DUT Anti-UAV zips in ~/yolo-datasets/dut-anti-uav/zips
 .venv/bin/python scripts/data/prepare_negatives.py      # bird/kite photos from COCO
 .venv/bin/python scripts/data/prepare_tracking_split.py # v3 training frames
 .venv/bin/python scripts/review/make_web_clips.py       # browser copies of footage/ (footage is not in git)
-.venv/bin/python dashboard/app.py          # http://localhost:8000
 ```
+
 Trained weights for v1, v2, v3 are in `runs/train/*/weights/best.pt`, test reports in `runs/false_alarms*/` and `runs/tracking_test*/`, and per-frame review files in `runs/review/`. Footage and datasets are not in the repo (size and licenses); see Data below for sources.
 
 ## Project layout
@@ -25,7 +75,9 @@ Run the commands below from the project root. The main tracker and VLM service s
 | `scripts/evaluate/` | Clip evaluation, false-alarm and tracking benchmarks, VLM calibration |
 | `scripts/review/` | Browser clip conversion and per-frame review files |
 | `scripts/train/` | `run_v3.sh` and `retest_v2.sh` training/evaluation sequences |
-| `scripts/launch/`, `native/` | Build the native Mac camera-permission launcher |
+| `desktop/` | Shared Electron window and camera permissions |
+| `scripts/launch/` | Dependency checks and desktop launcher |
+| `native/` | Previous Mac camera launcher source |
 | `base_link.py` | UDP link to the Silent Sentinel base (send tracks, receive cues) |
 | `tests/` | Unit tests; browser checks and screenshots are in `tests/browser/` |
 
@@ -68,23 +120,21 @@ Checked end to end against the real base (`cuas run`, `sites/example_intersectio
 
 ## Local VLM verification
 
-For a complete run, execute `./"Start Tracker.command"` from the project root, or double-click that file. It opens the native **Visual Tracker** Mac app, requests camera access on the main run loop, and starts Python only after permission is granted. Then it starts the cached VLM and dashboard and opens **http://localhost:8001/#live** with verification enabled. Choose a camera or clip in Live. Quit the native app, close its window, or press Ctrl-C in the launching Terminal to stop services started by that app.
-
-The first run builds `.venv/Visual Tracker.app` with Apple's Swift command line tools (`xcode-select --install` if missing); subsequent runs reuse the signed local bundle. Safari receives an MJPEG stream and does not need camera permission for this dashboard. macOS grants access to **Visual Tracker**, which launches the camera-reading Python process. If access was previously denied, the native app offers **Open Camera Settings**; enable Visual Tracker there and relaunch. macOS does not repeat its native permission prompt after a denial.
-
-This fixes OpenCV's `can not spin main run loop from other thread` error: authorization happens in the native app before workers start, and `OPENCV_AVFOUNDATION_SKIP_AUTH=1` is passed to those workers only after access is granted. The native dashboard uses port 8001 to avoid reusing an old Terminal-launched dashboard on port 8000. Startup messages are saved in `.venv/visual-tracker-native.log`.
-
 YOLO and ByteTrack keep detecting and tracking. Optional VLM verification reviews a **new tracked flying-object candidate once**, after collecting its clearest crop for 0.5 seconds. Ordinary movement, box jitter, and elapsed time do not run the VLM again. A substantially larger/sharper view or reappearance after a lost identity is an update and can request a fresh review. Requests run in a background worker; completed verdicts are cached per track.
 
-The default is **Qwen3.5-2B-4bit**, running locally through MLX. Its pinned checkpoint and runtime packages are in `requirements.txt`; the scorer downloads the roughly 1.72 GB of weights on its first startup. This is the conservative choice for an Apple Silicon Mac with 8 GB total RAM. Qwen3.8 starts above that memory budget; Gemma 4 E2B's standard MLX weights are roughly 3.55 GB before runtime overhead. Model comparisons and sources are in [docs/vlm-model-selection.md](docs/vlm-model-selection.md). Drone accuracy and total memory/FPS must be tested on the target laptop, not inferred from general benchmarks or weight size. The pinned MLX wheels require Apple Silicon and macOS 26 or newer; use Python 3.11 or newer.
+On Apple Silicon, the default is **Qwen3.5-2B-4bit**, running locally through MLX. Its pinned checkpoint and runtime packages are in `requirements.txt`, and the scorer downloads roughly 1.72 GB of weights on first startup. The pinned MLX wheels require macOS 26 or newer. This model was chosen for Macs with 8 GB of total RAM. Gemma 4 E2B's standard MLX weights are roughly 3.55 GB before runtime overhead. See the model comparisons and sources in [docs/vlm-model-selection.md](docs/vlm-model-selection.md).
 
-Install `requirements.txt` as above, then start the scorer in one Terminal:
+On Windows and other platforms, `--backend auto` selects Transformers/PyTorch with the upstream `Qwen/Qwen3.5-2B` checkpoint. It uses CUDA when available and falls back to CPU. The first launch downloads about 4.6 GB. CPU weights alone use about 9.1 GB of RAM before runtime overhead, and CPU verification may be slow. The Transformers path was smoke-tested with a small Qwen checkpoint on macOS. Production inference on Windows still needs a hardware check. [Pinned model files](https://huggingface.co/Qwen/Qwen3.5-2B/tree/15852e8c16360a2fea060d615a32b45270f8a8fc)
+
+To select a backend explicitly, pass `--backend mlx` or `--backend transformers` to `vlm_server.py`. The Transformers backend also accepts `--device auto`, `--device cpu`, or `--device cuda`. Install a CUDA-capable PyTorch build if GPU execution is required; the launcher does not install GPU drivers.
+
+The desktop app starts the scorer automatically. To run the browser dashboard or CLI manually, start the scorer in its own terminal.
 
 ```sh
 HF_HOME="$PWD/.venv/huggingface" .venv/bin/python vlm_server.py
 ```
 
-Wait for `Scorer ready`, then use either the dashboard's **Live → Verify with local VLM** checkbox or the CLI in another Terminal:
+Wait for `Scorer ready`. For the browser dashboard, run `.venv/bin/python dashboard/app.py`, open `http://localhost:8000`, and select **Live → Verify with local VLM**. For the command-line tracker, run the following in a second terminal.
 
 ```sh
 .venv/bin/python track.py --verify --model runs/train/dut_v3_n960/weights/best.pt --imgsz 960
@@ -113,10 +163,10 @@ Run the new unit/integration checks with `.venv/bin/python -m unittest discover 
 
 ## Collect a dataset and test false positives
 
-1. Launch `./"Start Tracker.command"` and open **Collect**. Record a clip, or select an existing one. Recording saves raw frames and pauses the preview model to reduce processing load.
+1. Launch the dashboard and open **Collect**. Start the browser camera to record a clip, or select an existing clip. Recording saves raw frames and pauses the preview model to reduce processing load. Install `ffmpeg` and `ffprobe` on your `PATH` to generate browser-playable copies of recordings.
 2. Choose a **source/session ID** and **Development** or **Test** split. Keep clips from the same session in one split. Draw or correct a suggested box, choose its true label, and save with **S**. Press **N** only after checking that the entire frame contains no drones.
 3. Enter a collection name and click **Export test collection**. This freezes images and manual annotations under `our_data/collections/<name>/`, with separate development/test manifests. Later edits or recording deletion leave that snapshot intact.
-4. Keep the local VLM running and execute the command displayed after export, for example:
+4. Run the command displayed after export while the desktop app is open. The command includes the app's local scorer address. If you started the scorer manually on the default port, use a command like this.
 
 ```sh
 .venv/bin/python scripts/evaluate/test_classification.py \
@@ -126,7 +176,7 @@ Run the new unit/integration checks with `.venv/bin/python -m unittest discover 
 
 The report compares YOLO-only false positives with the final VLM drone confirmations, and records class confusion, missed YOLO proposals, VLM misses, and service errors separately. Include drones plus birds, kites, aircraft, and checked no-drone frames from independent sessions; tune prompts on development data and use the test split to compare changes. Manual class labels stay separate from legacy drone-training labels, and collection images remain local and ignored by git. See [docs/candidate-classification.md](docs/candidate-classification.md) for the format and metric definitions.
 
-## How to Run:
+## Run the command-line tracker
 
 Open Terminal and paste the following:
 
@@ -217,12 +267,7 @@ Reproduce: `python scripts/data/prepare_dut.py`, then
 
 Dataset: DUT Anti-UAV (Zhao et al., Dalian University of Technology, arXiv:2205.10851), Apache-2.0, via huggingface.co/datasets/aegean-ai/dut-anti-uav.
 
-## Dashboard
-
-```
-.venv/bin/python dashboard/app.py
-```
-Then open http://localhost:8000. Start it from Terminal (not from another app) so macOS can ask for camera permission. Ctrl-C to stop.
+## Dashboard tabs
 
 | Tab | What it does |
 |---|---|

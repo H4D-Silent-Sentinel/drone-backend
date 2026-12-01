@@ -1,4 +1,4 @@
-"""Resident, local-only crop scorer. Install requirements.txt to run MLX."""
+"""Resident, local-only crop scorer using MLX or PyTorch Transformers."""
 
 import argparse
 import base64
@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import math
+import platform
 import socket
 import string
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -18,6 +19,8 @@ from candidate_labels import DRONE_LABEL, LABELS, OTHER_LABEL
 
 DEFAULT_MODEL = "mlx-community/Qwen3.5-2B-4bit"
 DEFAULT_REVISION = "674aaa7240b91e8012fcad5d791b7dfe5ba90207"
+TRANSFORMERS_MODEL = "Qwen/Qwen3.5-2B"
+TRANSFORMERS_REVISION = "15852e8c16360a2fea060d615a32b45270f8a8fc"
 MAX_SIDE = 384
 MAX_BODY_BYTES = 750_000
 MAX_JPEG_BYTES = 512_000
@@ -68,7 +71,7 @@ def code_token_ids(tokenizer):
 def select_label(logprobs, code_tokens):
     scores = {code: float(logprobs[token_id].item()) for code, token_id in code_tokens.items()}
     if not all(math.isfinite(score) for score in scores.values()):
-        raise RuntimeError("MLX returned non-finite category scores")
+        raise RuntimeError("VLM returned non-finite category scores")
     code = max(scores, key=lambda code: (scores[code], CLASS_CODES[code] == OTHER_LABEL))
     return CLASS_CODES[code]
 
@@ -151,6 +154,94 @@ class MLXBackend:
         finally:
             steps.close()
             self.mx.clear_cache()
+
+
+class TransformersBackend:
+    """Portable full-weight Qwen scorer; CPU fallback needs substantial system RAM."""
+
+    def __init__(self, model_name=TRANSFORMERS_MODEL, revision=None, device="auto"):
+        if model_name.startswith("mlx-community/"):
+            raise ValueError("Transformers requires original weights, not an MLX quantized checkpoint")
+        if device not in ("auto", "cpu", "cuda"):
+            raise ValueError("Transformers device must be auto, cpu, or cuda")
+        self.model_name = model_name
+        self.revision = revision or (TRANSFORMERS_REVISION if model_name == TRANSFORMERS_MODEL else None)
+        self.device = device
+        self.model = None
+        self.prompt_hash = None
+
+    def load(self):
+        if self.model is not None:
+            return
+        try:
+            import torch
+            from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
+        except ImportError as exc:
+            raise RuntimeError("Install requirements.txt for the Transformers scorer") from exc
+        device = self.device
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable; install a CUDA-enabled PyTorch build or use --device cpu")
+        # Float32 is portable on CPU and older GPUs; avoid unsupported BF16 kernels.
+        native_bf16 = device == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)
+        dtype = torch.bfloat16 if native_bf16 else torch.float32
+        logging.info("Transformers device=%s dtype=%s; full weights require several GB of memory", device, dtype)
+        processor = AutoProcessor.from_pretrained(
+            self.model_name, revision=self.revision, trust_remote_code=False,
+            size={"shortest_edge": 32 * 32, "longest_edge": MAX_SIDE * MAX_SIDE},
+        )
+        model = Qwen3_5ForConditionalGeneration.from_pretrained(
+            self.model_name, revision=self.revision, trust_remote_code=False,
+            dtype=dtype, attn_implementation="sdpa",
+        ).to(device).eval()
+        self.code_tokens = code_token_ids(processor.tokenizer)
+        self.prompt = processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}],
+            tokenize=False, add_generation_prompt=True, enable_thinking=False,
+        )
+        self.grid_patch_size = processor.image_processor.patch_size
+        runtime = {name: version(name) for name in ("torch", "torchvision", "transformers", "Pillow")}
+        runtime.update(backend="transformers", device=device, dtype=str(dtype), attention="sdpa")
+        self.prompt_hash = prompt_identity(
+            self.prompt, self.code_tokens, processor.image_processor.to_dict(), self.revision, runtime,
+        )
+        self.processor = processor
+        self.torch = torch
+        self.device = device
+        self.model = model
+
+    def classify(self, image):
+        from PIL import Image
+
+        self.load()
+        side = max(image.size)
+        with Image.new("RGB", (side, side), (127, 127, 127)) as padded:
+            padded.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+            inputs = self.processor(text=[self.prompt], images=[padded], return_tensors="pt", add_special_tokens=False)
+        grid = inputs.get("image_grid_thw")
+        if grid is None or any(max(row[1:]) * self.grid_patch_size > MAX_SIDE for row in grid.tolist()):
+            raise RuntimeError("Model preprocessing exceeded the 384-pixel image bound")
+        inputs = inputs.to(self.device)
+        with self.torch.inference_mode():
+            # A single forward pass gives the whole vocabulary without generation processors.
+            output = self.model(**inputs, use_cache=False, logits_to_keep=1, return_dict=True)
+            logprobs = output.logits[0, -1].float().log_softmax(dim=-1)
+            if logprobs.ndim != 1:
+                raise RuntimeError("Transformers did not return a full first-token probability vector")
+            return select_label(logprobs, self.code_tokens)
+
+
+def make_backend(backend="auto", model=None, revision=None, device="auto"):
+    if backend == "auto":
+        backend = "mlx" if platform.system() == "Darwin" and platform.machine().lower() == "arm64" else "transformers"
+    if backend == "mlx":
+        if device != "auto":
+            raise ValueError("--device applies only to the Transformers backend")
+        return MLXBackend(model or DEFAULT_MODEL, revision)
+    if backend == "transformers":
+        return TransformersBackend(model or TRANSFORMERS_MODEL, revision, device)
+    raise ValueError("Unknown VLM backend")
 
 
 def decode_crop(encoded):
@@ -280,15 +371,25 @@ class VerificationHandler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--backend", choices=("auto", "mlx", "transformers"), default="auto",
+                        help="auto uses MLX on Apple Silicon, Transformers elsewhere")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
+                        help="Transformers only: auto uses CUDA when available, otherwise CPU")
+    parser.add_argument("--model", help="Defaults to the selected backend's Qwen3.5-2B checkpoint. "
+                        "Transformers accepts Qwen3.5 multimodal checkpoints.")
     parser.add_argument("--revision", help="Hugging Face commit; default model uses a pinned commit")
     parser.add_argument("--port", type=int, default=8002)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    backend = MLXBackend(args.model, args.revision)
+    try:
+        backend = make_backend(args.backend, args.model, args.revision, args.device)
+    except ValueError as exc:
+        parser.error(str(exc))
     logging.info("Loading %s at %s locally", backend.model_name, backend.revision or "default revision")
-    backend.load()
     with VerificationServer(("127.0.0.1", args.port), CropScorer(backend)) as server:
+        if args.port == 0:
+            print(f"Verification socket: {server.server_port}", flush=True)
+        backend.load()
         logging.info("Scorer ready at http://127.0.0.1:%s; prompt_hash=%s", server.server_port, backend.prompt_hash)
         try:
             server.serve_forever()

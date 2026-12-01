@@ -12,10 +12,7 @@ async function collectLoad() {
   R.flags = d.flags; C.training = d.camera.training_active;
   if (window.undoButton) undoButton(d.flags.length ? d.flags.reduce((a, b) => (b.time || 0) > (a.time || 0) ? b : a) : null);
 
-  /* 1. cameras, named, in the numbering the server opens them by */
-  const sel = $('camIdx'), want = sel.value || store2.get('camIdx');
-  sel.innerHTML = d.cameras.map(c => `<option value="${c.index}">${esc(c.name)}${c.builtin ? ' (this Mac)' : ' (phone or external)'}</option>`).join('');
-  if (want != null && d.cameras.some(c => String(c.index) === String(want))) sel.value = want;
+  await browserCamera.devices($('camIdx')).catch(() => {});
   if (!C.preview) camBoxOff();
 
   /* 2. labeler: only clips that still need labels (tracking-test clips already have the drone marked in every frame) */
@@ -60,21 +57,44 @@ async function collectLoad() {
   camState(d.camera);
   clearInterval(C.poll); C.poll = setInterval(async () => {if (TAB === 'collect') camState(await api('/api/cam'))}, 1000);
 }
-function collectLeave() {clearInterval(C.poll); if (C.preview && !C.recording) camPreview(false)}
+function collectLeave() {
+  clearInterval(C.poll);
+  if (browserCamera.owner === 'collect' && !C.recording && !C.recordingPending) camPreview(false);
+}
 
 /* ---------------- 1. record ---------------- */
 function camBoxOff() {
-  $('camBox').innerHTML = '<div><p style="margin:0 0 10px">Camera is off.</p><button class="btn on" id="camStartIn">Start camera</button></div>';
-  $('camStartIn').onclick = () => camPreview(true);
+  const pending = browserCamera.owner === 'collect' && browserCamera.pending;
+  const box = $('camBox');
+  box.querySelector('img')?.removeAttribute('src');
+  box.innerHTML = `<div><button class="btn on" id="camStartIn">${pending ? 'Cancel camera setup' : 'Start camera'}</button></div>`;
+  $('camStartIn').onclick = () => camPreview(!pending);
 }
 async function camPreview(on) {
-  C.preview = on;
   if (on) {
-    await api('/api/cam', {index: +$('camIdx').value});
+    const ok = await browserCamera.start('collect', $('camIdx'), (message, active, pending) => {
+      C.preview = active;
+      $('camToggle').textContent = active || pending ? 'Stop camera' : 'Start camera';
+      $('camRec').disabled = pending;
+      $('camStatus').textContent = message; C.keepMsg = !active;
+      $('camStatus').className = 'mono';
+      if (!active) {
+        camBoxOff();
+        if (!pending && C.recording && !C.recordingPending) camStopRecording(message);
+      }
+    });
+    if (!ok) return false;
+    C.preview = true;
     $('camBox').innerHTML = `<img src="/cam/stream.mjpg?t=${Date.now()}" alt="Live camera picture"><div class="recbadge" id="recBadge" hidden></div>`;
-  } else camBoxOff();
+  } else {
+    if (browserCamera.owner === 'collect') browserCamera.stop();
+    C.preview = false; camBoxOff();
+    if (C.recording && !C.recordingPending) await camStopRecording();
+  }
   $('camToggle').textContent = on ? 'Stop camera' : 'Start camera';
+  return true;
 }
+
 function camState(s) {
   C.recording = s.recording; C.training = s.training_active;
   const b = $('camRec');
@@ -90,8 +110,33 @@ function camState(s) {
   if (s.error && (C.preview || s.recording)) {t = '✕ ' + s.error; cls = 'miss'}
   else if (s.recording) {t = `● Recording · ${s.rec_frames} frames`; cls = 'miss'}
   else if (C.preview) t = s.has_picture ? '● Camera on, not recording' : 'Waiting for the camera…';
-  if (!C.keepMsg || t) {$('camStatus').textContent = t; $('camStatus').className = 'mono ' + cls}
-  if (t) C.keepMsg = false;
+  if (C.keepMsg && (!s.recording || C.recordingPending)) return;
+  $('camStatus').textContent = t; $('camStatus').className = 'mono ' + cls;
+  C.keepMsg = false;
+}
+
+async function camStopRecording(cameraMessage = '') {
+  $('camStatus').textContent = 'Saving the clip…'; C.keepMsg = true;
+  C.recordingPending = true;
+  let r;
+  try {
+    r = await api('/api/cam', {action: 'stop'});
+  } catch (error) {
+    $('camStatus').textContent = 'Could not reach the local server to save the clip. Click Stop recording to retry.';
+    $('camStatus').className = 'mono miss';
+    return;
+  } finally {
+    C.recordingPending = false;
+  }
+  $('camStatus').textContent = r.ok ? `✓ Saved (${r.seconds} s). It's ready to label below.` + (r.web_copy ? '' : ' The browser copy failed; see the Terminal.') : '✕ ' + r.error;
+  if (cameraMessage) $('camStatus').textContent += ' ' + cameraMessage;
+  $('camStatus').className = 'mono ' + (r.ok ? 'ok' : 'miss');
+  C.recording = false;
+  if (!r.ok) return;
+  await refreshClips();
+  if (TAB !== 'collect') return;
+  await collectLoad();
+  if (r.web_copy) {$('labClip').value = r.clip; labLoad(r.clip)}
 }
 
 /* ---------------- 2. label ---------------- */
@@ -197,21 +242,27 @@ async function labDelete() {
 function wireCollect() {
   C.wired = true;
   const post = b => api('/api/cam', b);
-  $('camToggle').onclick = () => camPreview(!C.preview);
-  $('camIdx').onchange = async () => {store2.set('camIdx', $('camIdx').value); if (C.preview) camPreview(true)};
+  $('camToggle').onclick = () => camPreview(browserCamera.owner !== 'collect');
+  $('camIdx').onchange = () => {if (browserCamera.owner === 'collect' && !C.recording && !C.recordingPending) camPreview(true)};
   $('camOverlay').onclick = async () => {camState(await post({overlay: $('camOverlay').getAttribute('aria-pressed') !== 'true'}))};
   $('camRec').onclick = async () => {
+    if (C.recordingPending) return;
     if (!C.recording) {
-      if (!C.preview) await camPreview(true);
-      const r = await post({action: 'start', location: $('mLoc').value, drone_type: $('mDrone').value, background: $('mBg').value, notes: $('mNotes').value, source_id: $('mSource').value.trim()});
+      if (!C.preview && !await camPreview(true)) return;
+      C.recordingPending = true;
+      let r;
+      try {
+        r = await post({action: 'start', location: $('mLoc').value, drone_type: $('mDrone').value, background: $('mBg').value, notes: $('mNotes').value, source_id: $('mSource').value.trim()});
+      } finally {
+        C.recordingPending = false;
+      }
       if (!r.ok) {$('camStatus').textContent = '✕ ' + r.error; $('camStatus').className = 'mono miss'; C.keepMsg = true}
-    } else {
-      $('camStatus').textContent = 'Saving the clip…'; C.keepMsg = true;
-      const r = await post({action: 'stop'});
-      $('camStatus').textContent = r.ok ? `✓ Saved (${r.seconds} s). It's ready to label below.` + (r.web_copy ? '' : ' The browser copy failed; see the Terminal.') : '✕ ' + r.error;
-      $('camStatus').className = 'mono ' + (r.ok ? 'ok' : 'miss');
-      if (r.ok) {await refreshClips(); await collectLoad(); if (r.web_copy) {$('labClip').value = r.clip; labLoad(r.clip)}}
-    }
+      else {
+        C.recording = true;
+        if (!C.preview) await camStopRecording();
+        else camState(await api('/api/cam'));
+      }
+    } else await camStopRecording();
   };
   $('flagExport').onclick = async () => {const r = await api('/api/flags/export', {});
     $('flagMsg').textContent = r.ok ? `✓ Exported ${r.exported} frame${r.exported === 1 ? '' : 's'} to ${r.folder}.` + (r.need_labels ? ` ${r.need_labels} skipped: no known truth yet (label them in step 2, then export again).` : '') : '✕ Export failed';

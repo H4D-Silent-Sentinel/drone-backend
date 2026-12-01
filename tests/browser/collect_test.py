@@ -10,10 +10,17 @@ O.mkdir(parents=True, exist_ok=True)
 ok = []
 def check(n, c, d=""): ok.append(bool(c)); print(("PASS " if c else "FAIL ") + n + (f"  [{d}]" if d else ""), flush=True)
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="chrome", headless=True); errs = []
+    b = p.chromium.launch(channel="chrome", headless=True, args=[
+        "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+    ]); errs = []
     pg = b.new_page(viewport={"width": 1440, "height": 900}); pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.goto(URL + "/#collect"); pg.wait_for_function("typeof C!=='undefined' && C.clip && document.getElementById('labVid').readyState>=1", timeout=30000); pg.wait_for_timeout(1500)
-    cams = pg.locator("#camIdx option").all_inner_texts(); check("camera menu lists cameras by name", any("phone" in c or "MacBook" in c for c in cams), "; ".join(cams))
+    check("camera menu offers the default before approval", "Default camera" in pg.locator("#camIdx option").all_inner_texts())
+    pg.locator("#camToggle").click()
+    pg.wait_for_function("document.querySelector('#camBox img')?.naturalWidth > 0")
+    pg.wait_for_function("[...document.querySelectorAll('#camIdx option')].some(option => option.value)")
+    check("browser camera shows a preview and lists devices after approval", pg.locator("#camToggle").inner_text() == "Stop camera")
+    pg.locator("#camToggle").click()
     groups = pg.evaluate("[...document.querySelectorAll('#labClip optgroup')].map(g=>g.label)"); check("labeler offers only clips that need labels", not any("Tracking" in g for g in groups), str(groups))
     pg.select_option("#labClip", "demo__makers_party_uav"); pg.wait_for_function("C.clip && C.clip.key==='demo__makers_party_uav' && document.getElementById('labVid').readyState>=1", timeout=20000); pg.wait_for_timeout(1500)
     clip = pg.evaluate("C.clip.key")

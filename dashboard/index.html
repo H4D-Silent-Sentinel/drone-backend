@@ -88,6 +88,7 @@
 <div class="review">
   <div class="main">
     <div class="clipbar"><h1 id="lvTitle">Live</h1><span class="tag">detector runs on every frame</span><span class="showing" id="lvStatus" role="status" aria-live="polite">—</span></div>
+    <div class="ctl" style="margin:0 0 8px"><label>Camera <select id="lvCamera"><option value="">Default camera</option></select></label><button class="btn" id="lvCameraStart">Start camera</button><span id="lvCameraStatus" role="status" aria-live="polite">Camera names appear after you allow access.</span></div>
     <div class="player" id="lvPlayer" style="aspect-ratio:16/9;max-width:calc(60vh * 1.7778)"><img id="lvImg" alt="Live video with the model's boxes" style="width:100%;height:100%;object-fit:contain;display:block"><div class="corner c1"></div><div class="corner c2"></div><div class="corner c3"></div><div class="corner c4"></div><div class="rec">LIVE</div></div>
     <div class="prog"><i id="lvProg"></i></div>
     <div id="lvErr" class="note" role="status" hidden style="border-left-color:var(--miss);color:var(--fg);margin:8px 0 0"></div>
@@ -163,7 +164,7 @@
   <div class="recgrid">
     <div class="cam" id="camBox"></div>
     <div class="recside">
-      <label>Camera<select id="camIdx"></select></label>
+      <label>Camera<select id="camIdx"><option value="">Default camera</option></select></label>
       <div class="form">
         <label>Location<input type="text" id="mLoc" placeholder="e.g. Mudd rooftop"></label>
         <label>Drone type<input type="text" id="mDrone" placeholder="e.g. DJI Mini 4"></label>
@@ -252,6 +253,7 @@
 <script src="/static/results.js"></script>
 <script src="/static/pool.js"></script>
 <script src="/static/collect.js"></script>
+<script src="/static/browser_camera.js"></script>
 <script src="/static/live.js"></script>
 <script>boot();</script>
 </body>

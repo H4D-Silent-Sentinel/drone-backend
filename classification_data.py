@@ -1,7 +1,6 @@
 """Manual classification ground truth and frozen collections, separate from YOLO training data."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import io
 import json
 import math
@@ -66,11 +65,23 @@ def _lock(root):
     directory = Path(root) / "classification"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".lock").open("a+b") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _atomic_write(path, contents):
@@ -138,7 +149,7 @@ def save_annotation(root, key, frame, boxes, label, split, source_id, *, image_b
         if image_bytes is None and not image_path.is_file():
             raise ValueError("a raw-frame JPEG is required for a new annotation")
         width, height = _dimensions(image_bytes if image_bytes is not None else image_path)
-        annotation.update(image=str(image_path.relative_to(root)), width=width, height=height)
+        annotation.update(image=image_path.relative_to(root).as_posix(), width=width, height=height)
         encoded = (json.dumps(annotation, allow_nan=False, indent=2) + "\n").encode()
         if image_bytes is not None:
             _atomic_write(image_path, image_bytes)
@@ -214,7 +225,11 @@ def export_collection(root, name):
             if temporary.exists():
                 shutil.rmtree(temporary)
     test_manifest = destination / "test.jsonl"
-    command = (".venv/bin/python scripts/evaluate/test_classification.py --manifest " + shlex.quote(str(test_manifest))
-               + " --out " + shlex.quote(f"runs/classification_{name}.json"))
+    script = "scripts/evaluate/test_classification.py"
+    output = f"runs/classification_{name}.json"
+    if os.name == "nt":
+        command = rf'.venv\Scripts\python.exe {script} --manifest "{test_manifest}" --out {output}'
+    else:
+        command = shlex.join([".venv/bin/python", script, "--manifest", str(test_manifest), "--out", output])
     return {**metadata, "development_manifest": str(destination / "development.jsonl"),
             "test_manifest": str(test_manifest), "metadata_path": str(destination / "metadata.json"), "command": command}

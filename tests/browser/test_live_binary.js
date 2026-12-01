@@ -16,7 +16,7 @@ assert(!css.includes('lv-vlm-score'));
 const ids = [...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]);
 assert.equal(new Set(ids).size, ids.length, 'HTML IDs stay unique');
 const elements = Object.fromEntries(ids.map(id => [id, {
-  textContent: '', value: '', style: {}, dataset: {}, classes: new Set(),
+  textContent: '', value: '', options: [], style: {}, dataset: {}, classes: new Set(),
   classList: {
     toggle(c, yes) {yes ? elements[id].classes.add(c) : elements[id].classes.delete(c)},
     remove(c) {elements[id].classes.delete(c)},
@@ -27,7 +27,22 @@ const elements = Object.fromEntries(ids.map(id => [id, {
 }]));
 const requests = [], apiRequests = [], timers = new Map();
 let stats, offline = false, timerId = 0, keyListeners = 0;
+const cameraStarts = [];
+let liveSources = ['footage/one.mp4', 'footage/two.mp4', 'camera:0'];
+const camera = {
+  owner: null, generation: 0, label: '',
+  devices: async () => {},
+  stop() {this.owner = null; this.generation++},
+  async start(owner, picker, onState) {
+    cameraStarts.push(picker.value);
+    this.owner = owner;
+    this.label = 'FaceTime HD Camera';
+    onState('Camera on', true, false);
+    return true;
+  },
+};
 const context = vm.createContext({
+  window: {}, browserCamera: camera,
   $: id => {assert(elements[id], `Missing element ${id}`); return elements[id]},
   document: {activeElement: null}, TAB: 'live', devicePixelRatio: 1,
   addEventListener: name => {if (name === 'keydown') keyListeners++},
@@ -39,7 +54,7 @@ const context = vm.createContext({
     apiRequests.push(url);
     if (offline) throw Error('offline');
     return url === '/live/sources' ? {
-      sources: ['footage/one.mp4', 'footage/two.mp4', 'camera:0'],
+      sources: liveSources,
       models: [{id: 'v1', ok: true, label: 'v1'}], camera_names: {},
     } : stats;
   },
@@ -134,5 +149,24 @@ async function tick(next) {
   assert(!elements.lvStatus.classes.has('locked'));
   assert(elements.lvObjectLabel.hidden);
   assert(requests.every(url => !url.includes('/verify')), 'UI never schedules verification inference');
+
+  offline = false;
+  liveSources = ['browser'];
+  stats.settings.source = 'browser';
+  const webcamOption = {value: 'browser', textContent: 'Webcam'};
+  elements.lvSource.options = [webcamOption];
+  camera.devices = async picker => {
+    picker.options = [{value: '', text: 'Default camera'}, {value: 'phone', text: 'iPhone Camera'},
+      {value: 'mac', text: 'FaceTime HD Camera'}];
+  };
+  context.window.visualTrackerDesktop = {cameraApproved: false};
+  await context.liveEnter();
+  assert.equal(cameraStarts.length, 0, 'Continuing without permission keeps the camera off');
+  context.window.visualTrackerDesktop = {cameraApproved: true};
+  await context.liveEnter();
+  assert.deepEqual(cameraStarts, ['mac'], 'Approving on launch opens the built-in camera');
+  assert.equal(webcamOption.textContent, 'FaceTime HD Camera', 'The active source keeps the system name');
+  await context.liveEnter();
+  assert.equal(cameraStarts.length, 1, 'Returning to Live does not restart the camera automatically');
   console.log('Live binary UI checks passed.');
 })().catch(error => {console.error(error); process.exitCode = 1});

@@ -125,7 +125,8 @@ class CollectClassificationTests(unittest.TestCase):
 
     def test_export_is_a_snapshot_and_recording_delete_preserves_it(self):
         self.assertTrue(app.classification_label_save(self.annotation())['ok'])
-        result = app.collection_export({'name': 'rooftop_test'})
+        with patch.dict('os.environ', {'VLM_URL': 'http://127.0.0.1:45671/verify'}):
+            result = app.collection_export({'name': 'rooftop_test'})
         self.assertTrue(result['ok'], result)
         manifest = Path(result['test_manifest'])
         row = json.loads(manifest.read_text())
@@ -135,6 +136,7 @@ class CollectClassificationTests(unittest.TestCase):
         self.assertEqual(image.read_bytes(), self.jpeg)
 
         self.assertIn('scripts/evaluate/test_classification.py', result['command'])
+        self.assertIn('--url http://127.0.0.1:45671/verify', result['command'])
         self.assertFalse(app.collection_export({'name': 'rooftop_test'})['ok'])
         self.assertTrue(app.classification_label_save({'clip': self.key, 'frame': 2, 'delete': True})['ok'])
         self.assertTrue(image.exists())
@@ -160,7 +162,7 @@ class CollectClassificationTests(unittest.TestCase):
         capture.get.return_value = 30
         capture.read.side_effect = [(True, frame), StopIteration]
         writer = Mock()
-        self.start_patch(app.cv2, 'VideoCapture', return_value=capture)
+        self.start_patch(app.browser_feed, 'BrowserCapture', return_value=capture)
         self.start_patch(app.cv2, 'VideoWriter', return_value=writer)
         model = self.start_patch(app, 'load_model')
         with self.assertRaises(StopIteration):
