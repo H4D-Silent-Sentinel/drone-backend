@@ -22,7 +22,10 @@ def st(page):
 
 
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+    browser_args = ["--autoplay-policy=no-user-gesture-required"]
+    if "--camera" in sys.argv:
+        browser_args += ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+    b = p.chromium.launch(channel="chrome", headless=True, args=browser_args)
     ctx = b.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     errors = []
@@ -152,13 +155,20 @@ with sync_playwright() as p:
     page.wait_for_timeout(400)
 
     if "--camera" in sys.argv:
-        page.locator("#mLoc").fill("ui test"); page.locator("#camRec").click(); page.wait_for_timeout(5000)
+        page.locator("#camToggle").click()
+        page.wait_for_function("document.querySelector('#camBox img')?.naturalWidth > 0")
+        page.locator("#mLoc").fill("ui test"); page.locator("#camRec").click()
+        page.wait_for_function(r"""() => {
+            const match = document.querySelector('#camStatus').textContent.match(/Recording · (\d+) frames/);
+            return match && Number(match[1]) >= 15;
+        }""")
         stt = page.evaluate("fetch('/api/cam').then(r=>r.json())")
         print("   camera state while recording:", stt)
         page.locator("#camRec").click(); page.wait_for_timeout(9000)
         msg = page.locator("#camStatus").inner_text()
-        check("record a short clip from the built-in camera", msg.startswith("✓"), msg[:160])
+        check("record a short clip from the browser camera", msg.startswith("✓"), msg[:160])
         page.screenshot(path=str(SHOTS / "collect_camera.png"))
+        page.locator("#camToggle").click()
 
     # narrow viewport
     m = b.new_context(viewport={"width": 390, "height": 844}).new_page()

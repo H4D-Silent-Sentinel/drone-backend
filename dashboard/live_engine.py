@@ -27,6 +27,7 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+import browser_feed
 from drone_verifier import DroneVerifier
 from camera_motion import CameraMotion, apply as move_points
 
@@ -72,9 +73,9 @@ def default_model():
 
 
 def list_sources():
-    vids = [str(p.relative_to(ROOT)) for p in (ROOT / "footage").rglob("*") if p.suffix.lower() in VIDEO_EXT and "web" not in p.relative_to(ROOT).parts]
+    vids = [p.relative_to(ROOT).as_posix() for p in (ROOT / "footage").rglob("*") if p.suffix.lower() in VIDEO_EXT and "web" not in p.relative_to(ROOT).parts]
     vids.sort(key=lambda v: (0 if "/dut/" in v else 2 if "/negatives/" in v else 1, v))
-    return vids + [f"camera:{i}" for i in camera_names()]
+    return [browser_feed.SOURCE] + vids
 
 
 _cams = {}
@@ -150,7 +151,7 @@ def build_pool():
         splits[sp] = {"images": len(names), "boxes": boxes, "kinds": dict(kinds)}
     videos = []
     for rel in list_sources():
-        if rel.startswith("camera:"):
+        if rel.startswith("camera:") or rel == browser_feed.SOURCE:
             continue
         cap = cv2.VideoCapture(str(ROOT / rel))
         n, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
@@ -295,8 +296,7 @@ class Engine(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self.lock = threading.Lock()
-        srcs = list_sources()
-        default = next((s for s in srcs if s.endswith("dut/video09.mp4")), srcs[0])
+        default = browser_feed.SOURCE
         self.settings = {"source": default, "model": default_model(), "conf": 0.35, "imgsz": 960,
                          "size_m": 0.35, "hfov": 60.0, "paused": False, "tracker": "motion", "verify": False,
                          "stabilize": True}
@@ -337,6 +337,8 @@ class Engine(threading.Thread):
         return self.models[name]
 
     def open_source(self, src):
+        if src == browser_feed.SOURCE:
+            return browser_feed.BrowserCapture(browser_feed.FEED), browser_feed.FPS, True, None
         cap = cv2.VideoCapture(int(src.split(":")[1]) if src.startswith("camera:") else str(ROOT / src))
         fps = cap.get(cv2.CAP_PROP_FPS)
         n = cap.get(cv2.CAP_PROP_FRAME_COUNT)
@@ -407,14 +409,23 @@ class Engine(threading.Thread):
             t0 = time.time()
             ok, frame = cap.read()
             if not ok:
+                if s["source"] == browser_feed.SOURCE:
+                    with self.lock:
+                        self.jpeg = None
+                        self.stats = {**self.stats, "status": "WAITING_CAMERA", "settings": s,
+                                      "primary": None, "candidate": None, "targets": [], "verification": None,
+                                      "error": "Click Start camera and allow camera access."}
+                    continue
                 if live:
                     name = camera_names().get(int(s["source"].split(":")[1]), s["source"])
                     why = ("could not be opened" if not cap.isOpened() else "is connected but sends no picture")
                     with self.lock:
                         self.stats = {**self.stats, "status": "NO_CAMERA", "settings": s,
-                                      "error": f"{name} {why}. For an iPhone: lock it, hold it sideways, keep it near the Mac, "
-                                               f"and make sure no other app (FaceTime, Zoom) is using it. If this keeps happening, "
-                                               f"restart the dashboard from Terminal and allow camera access."}
+                                      "error": f"{name} {why}. Close other apps using the camera (FaceTime, Zoom). "
+                                               "Check System Settings → Privacy & Security → Camera for your terminal app, "
+                                               "then restart the tracker after changing permission. "
+                                               + ("For an iPhone, lock it, hold it sideways, and keep it near the Mac."
+                                                  if "iphone" in name.lower() else "")}
                     time.sleep(0.5)
                     if not cap.isOpened():
                         cap.release()

@@ -5,12 +5,16 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 S = Path(__file__).resolve().parents[2] / "runs" / "ui_check"; S.mkdir(parents=True, exist_ok=True)
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="chrome", headless=True)
+    b = p.chromium.launch(channel="chrome", headless=True, args=[
+        "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+    ])
     pg = b.new_page(viewport={"width": 1440, "height": 900}); errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto("http://localhost:8000/#live")
-    pg.wait_for_function("document.getElementById('lvC').textContent.includes('%')", timeout=60000)
-    pg.wait_for_timeout(2500)
+    pg.goto("http://localhost:8000/#live", wait_until="domcontentloaded")
+    pg.locator("#lvSource option[value=browser]").wait_for(state="attached")
+    assert pg.locator("#lvSource option[value=browser]").inner_text() == "Webcam"
+    pg.locator("#lvCameraStart").click()
+    pg.wait_for_function("document.querySelector('#lvImg').naturalWidth > 0", timeout=60000)
     a = pg.evaluate("fetch('/live/stats').then(r=>r.json())")
     print("status", a["status"], "fps", a["fps"], "model", a["settings"]["model"], "conf", a["settings"]["conf"], "frames", a["frames"])
     pg.locator("#lvConf").fill("0.9"); pg.wait_for_timeout(1500)

@@ -18,8 +18,10 @@ import collections
 import csv
 import json
 import math
+import os
 import random
 import re
+import select
 import subprocess
 import sys
 import threading
@@ -33,9 +35,10 @@ import cv2
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import classification_data
+import browser_feed
 
 HERE = Path(__file__).resolve().parent
-PORT = int(__import__('os').environ.get('PORT', '8000'))
+PORT = int(os.environ.get('PORT', '8000'))
 DS = Path.home() / "yolo-datasets" / "dut-anti-uav"
 DATA = DS / "yolo"
 WEB = ROOT / "footage" / "web"
@@ -630,7 +633,11 @@ def collection_export(d):
         return {"ok": False, "error": "export must be a JSON object"}
     try:
         with FILE_LOCK:
-            return {"ok": True, **classification_data.export_collection(OURS, d.get("name"))}
+            exported = classification_data.export_collection(OURS, d.get("name"))
+        scorer_url = os.environ.get("VLM_URL", "")
+        if re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):[0-9]+/verify", scorer_url):
+            exported["command"] += " --url " + scorer_url
+        return {"ok": True, **exported}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -772,7 +779,7 @@ class Camera(threading.Thread):
         meta = {**rec["meta"], "date": time.strftime("%Y-%m-%d %H:%M"), "frames": rec["frames"], "seconds": round(secs, 1),
                 "camera_index": self.index}
         (d / f"{rec['name']}.json").write_text(json.dumps(meta, indent=1))
-        r = subprocess.run([str(ROOT / ".venv/bin/python"), str(ROOT / "scripts/review/make_web_clips.py")], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/review/make_web_clips.py")], capture_output=True, text=True)
         return {"ok": True, "name": rec["name"], "clip": f"ours__{rec['name']}", "frames": rec["frames"],
                 "seconds": round(secs, 1), "web_copy": (WEB / f"ours__{rec['name']}.mp4").exists(), "log": r.stdout[-300:]}
 
@@ -791,17 +798,12 @@ class Camera(threading.Thread):
             if cap is None or cur != idx:
                 if cap is not None:
                     cap.release()
-                cap, cur = cv2.VideoCapture(idx), idx
-                if not cap.isOpened():
-                    self.error = f"Camera {idx} could not be opened. On a Mac, allow camera access for the app that started the dashboard (System Settings > Privacy & Security > Camera)."
-                    cap.release()
-                    cap = None
-                    time.sleep(1.0)
-                    continue
+                cap, cur = browser_feed.BrowserCapture(browser_feed.FEED), idx
                 self.error = None
             ok, frame = cap.read()
             if not ok:
-                self.error = f"Camera {idx} opened but returned no picture (permission or the camera is in use)."
+                self.jpeg = None
+                self.error = "Waiting for camera frames. Click Start camera and allow access."
                 time.sleep(0.3)
                 continue
             self.error = None
@@ -871,7 +873,7 @@ def collect_payload():
                       "development": splits["development"], "test": splits["test"],
                       "no_drone": sum(annotation["no_drone"] for annotation in rows), "labels": dict(classes)}
     return {"flags": flags_load(), "labeled": labeled, "coverage": coverage(), "camera": CAM.state(),
-            "cameras": camera_list(), "dataset": ours_dataset(), "class_labels": list(classification_data.LABELS),
+            "cameras": [], "dataset": ours_dataset(), "class_labels": list(classification_data.LABELS),
             "classifications": {key: len(labels) for key, labels in annotations.items()}, "classification_dataset": classification,
             "ours": [k for k, c in idx.items() if c["group"] == "ours"],
             "recordings": [{"clip": k, "name": c["name"], "seconds": round(c["frames"] / c["fps"], 1), "labeled": labeled.get(k, 0), "classified": len(annotations[k]),
@@ -926,6 +928,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -999,14 +1003,16 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/live/sources":
                 L = live()
                 ok = {m: run_status(m)["usable"] for m in MODELS}
-                return self.send_json({"sources": L.list_sources(), "training_active": training_active(),
-                                       "camera_names": {f"camera:{i}": n for i, n in L.camera_names().items()},
+                with L.ENGINE.lock:
+                    source = L.ENGINE.settings["source"]
+                return self.send_json({"sources": L.list_sources(), "source": source, "training_active": training_active(),
+                                       "camera_names": {browser_feed.SOURCE: "Webcam"},
                                        "models": [{"id": k, "label": v[1], "ok": v[0].exists() and ok.get(k, True)} for k, v in L.MODELS.items()]})
             if p == "/live/set":
                 live().ENGINE.update(**q)
                 return self.send_json({"ok": True})
             if p == "/live/stream.mjpg":
-                return self.live_stream()
+                return self.camera_stream(live().ENGINE, 60)
             if p == "/api/clips":
                 return self.send_json(clips_payload())
             if p == "/api/pred":
@@ -1044,7 +1050,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/cam":
                 return self.send_json(CAM.state())
             if p == "/cam/stream.mjpg":
-                return self.cam_stream()
+                return self.camera_stream(CAM, 30)
             self.send_error(404)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -1056,6 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path.startswith("/api/browser-camera/"):
+            return self.browser_camera(u.path)
         n = int(self.headers.get("Content-Length") or 0)
         try:
             d = json.loads(self.rfile.read(n) or b"{}")
@@ -1094,66 +1102,75 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
 
-    def live_stream(self):
-        E = live().ENGINE
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
+    def browser_camera(self, path):
+        # Close rejected requests rather than leaving unread bodies in HTTP/1.1.
         self.close_connection = True
-        with E.lock:
-            E.viewers += 1
-        last = None
+        if not browser_feed.same_local_origin(self.headers.get("Origin"), self.headers.get("Host")):
+            return self.send_json({"error": "Camera uploads require the same localhost origin."}, 403)
         try:
-            while True:
-                jpg = E.jpeg
-                if jpg is not None and jpg is not last:
-                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                     + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
-                    last = jpg
-                time.sleep(1 / 60)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        finally:
-            with E.lock:
-                E.viewers -= 1
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.send_json({"error": "Invalid Content-Length."}, 400)
+        if self.headers.get("Transfer-Encoding") or not 0 <= n <= browser_feed.MAX_FRAME:
+            return self.send_json({"error": "Frame too large or unsupported transfer encoding."}, 413)
+        token = self.headers.get("X-Browser-Camera")
+        if path == "/api/browser-camera/start" and n == 0:
+            return self.send_json({"token": browser_feed.FEED.start()})
+        if path == "/api/browser-camera/stop" and n == 0:
+            return self.send_json({"ok": browser_feed.FEED.stop(token)})
+        if path != "/api/browser-camera/frame":
+            return self.send_json({"error": "Unknown camera endpoint."}, 404)
+        if self.headers.get("Content-Type") != "image/jpeg" or n == 0:
+            return self.send_json({"error": "Expected image/jpeg."}, 415)
+        self.connection.settimeout(5)
+        try:
+            body = self.rfile.read(n)
+            if len(body) != n:
+                raise ValueError("Incomplete frame.")
+            browser_feed.FEED.put(body, token)
+        except PermissionError as exc:
+            return self.send_json({"error": str(exc)}, 409)
+        except (cv2.error, ValueError, OSError) as exc:
+            return self.send_json({"error": str(exc)}, 400)
+        return self.send_json({"ok": True})
 
-    def cam_stream(self):
+    def camera_stream(self, camera, fps):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
-        with CAM.lock:
-            CAM.viewers += 1
+        with camera.lock:
+            camera.viewers += 1
         last = None
         try:
-            while True:
-                jpg = CAM.jpeg
+            # No further requests are accepted on this connection. Socket
+            # readability also detects a closed viewer while no frames arrive.
+            while not select.select([self.connection], [], [], 1 / fps)[0]:
+                jpg = camera.jpeg
                 if jpg is not None and jpg is not last:
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                      + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
                     last = jpg
-                time.sleep(1 / 30)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
-            with CAM.lock:
-                CAM.viewers -= 1
-                if CAM.viewers == 0:
-                    CAM.jpeg = None
+            with camera.lock:
+                camera.viewers -= 1
+                if camera.viewers == 0:
+                    camera.jpeg = None
 
 
 if __name__ == "__main__":
     threading.Thread(target=build_pool, daemon=True).start()
     CAM.start()
-    print(f"Dashboard: open http://localhost:{PORT}  (Ctrl-C to stop)")
     class Server(ThreadingHTTPServer):
         daemon_threads = True
 
         def handle_error(self, request, client_address):  # a browser closing a video request is not an error
             pass
 
-    Server(("127.0.0.1", PORT), Handler).serve_forever()
+    with Server(("127.0.0.1", PORT), Handler) as server:
+        print(f"Dashboard: open http://localhost:{server.server_port}  (Ctrl-C to stop)", flush=True)
+        server.serve_forever()

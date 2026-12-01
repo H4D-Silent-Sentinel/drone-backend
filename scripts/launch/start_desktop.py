@@ -1,0 +1,45 @@
+"""Open the packaged Visual Tracker desktop app for the current platform."""
+
+from pathlib import Path
+import platform
+import subprocess
+import sys
+
+from scripts.launch.check_requirements import main as check_requirements
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def app_path(dist, system, machine):
+    arm64 = machine.lower() in ("arm64", "aarch64")
+    if system == "Darwin":
+        return dist / ("mac-arm64" if arm64 else "mac") / "Visual Tracker.app"
+    if system == "Windows":
+        return dist / ("win-arm64-unpacked" if arm64 else "win-unpacked") / "Visual Tracker.exe"
+    if system == "Linux":
+        return dist / ("linux-arm64-unpacked" if arm64 else "linux-unpacked") / "visual-tracker-desktop"
+    raise ValueError(f"Unsupported desktop platform: {system}")
+
+
+def main():
+    if check_requirements():
+        return 1
+    try:
+        system = platform.system()
+        target = app_path(ROOT / "desktop" / "dist", system, platform.machine())
+        if not target.exists():
+            print("Build the desktop app first. In the desktop folder run: npm ci && npm run package",
+                  file=sys.stderr)
+            return 1
+        if system == "Darwin":
+            subprocess.run(["open", str(target)], check=True)
+        else:
+            subprocess.Popen([str(target)], cwd=ROOT)
+        return 0
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"Could not start Visual Tracker: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

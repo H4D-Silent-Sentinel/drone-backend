@@ -1,5 +1,7 @@
 # Environment
 .venv/
+desktop/node_modules/
+desktop/dist/
 __pycache__/
 *.pyc
 .DS_Store

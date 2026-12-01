@@ -15,7 +15,7 @@ function element() {
     clientWidth: 400, clientHeight: 200, readyState: 1, options: [],
     set innerHTML(text) {this.html = text; this.options = [...text.matchAll(/<option value="([^"]*)"/g)].map(match => ({value: match[1]})); if (!this.options.some(option => option.value === this.value)) this.value = this.options[0]?.value || ''},
     get innerHTML() {return this.html || ''},
-    querySelectorAll: () => [], classList: {toggle() {}, add() {}, remove() {}},
+    querySelector: () => null, querySelectorAll: () => [], classList: {toggle() {}, add() {}, remove() {}},
     load() {}, addEventListener() {}, blur() {}, removeAttribute(name) {delete this[name]},
     setAttribute(name, value) {this[name] = value}, getAttribute(name) {return this[name]},
     getBoundingClientRect: () => ({width: 400, height: 200, left: 0, top: 0}),
@@ -31,6 +31,7 @@ const annotations = {'0': {boxes: [box], label: 'bird', no_drone: false, split: 
 const requests = [];
 let holdProposal = false, releaseProposal, exportedTestCount = 1;
 const context = vm.createContext({
+  browserCamera: {owner: null, devices: async () => {}, stop() {}, start: async () => true},
   $: id => {if (id === 'recBadge') return null; assert(elements[id], `Missing ${id}`); return elements[id]},
   R: {clips: [clip, other], byKey: {[clip.key]: clip, [other.key]: other}}, TAB: 'collect',
   document: {activeElement: null}, localStorage: {getItem: () => null, setItem() {}},

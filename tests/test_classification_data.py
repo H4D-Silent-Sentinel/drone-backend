@@ -97,7 +97,7 @@ class ClassificationDataTests(unittest.TestCase):
         rows = load_manifest(exported["test_manifest"])
         self.assertEqual(rows[0]["candidate_bbox"], [50.0, 20.0, 150.0, 80.0])
         self.assertEqual(rows[0]["expected_label"], "bird")
-        self.assertIn("collections/session-collection/images/test-clip/0.jpg", rows[0]["image"])
+        self.assertIn("collections/session-collection/images/test-clip/0.jpg", Path(rows[0]["image"]).as_posix())
         self.assertTrue(Path(rows[0]["image"]).is_file())
         self.assertEqual(exported["frames"], 2)
         self.assertEqual(exported["test_count"], 1)
