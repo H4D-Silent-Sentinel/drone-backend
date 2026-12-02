@@ -43,11 +43,16 @@ def run():
     if check_requirements():
         return 1
     env = dict(os.environ)
+    env['DRONE_BACKEND'] = str(ROOT)
+    env['VISUAL_TRACKER'] = str(ROOT)
+    env['PYTHONPATH'] = str(ROOT) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
     for key, folder in [('HF_HOME', 'huggingface'), ('MPLCONFIGDIR', 'matplotlib'),
                         ('YOLO_CONFIG_DIR', 'ultralytics')]:
         env[key] = str(ROOT / '.venv' / folder)
+    print(f'Tracker from drone-backend: {ROOT}', flush=True)
     env['PORT'] = env.get('PORT', '8001')
     env['VLM_URL'] = 'http://127.0.0.1:8002/verify'
+    env['DRONE_URL'] = 'http://127.0.0.1:8090'
     dashboard_url = f"http://127.0.0.1:{env['PORT']}"
     vlm_url = 'http://127.0.0.1:8002/health'
     children = []
@@ -59,9 +64,9 @@ def run():
         return child
 
     try:
-        if not reachable(vlm_url):
-            print('Loading local verification model in the background…', flush=True)
-            vlm = start('-m', 'visual_tracker.vlm_server')
+        if not reachable(env['DRONE_URL'] + '/cameras'):
+            print('Starting the drone camera tracker…', flush=True)
+            start('-m', 'on_drone.main', '--http', '8090', '--autonomous')
         if DOWNLINK.is_file():
             print('Opening visual and radar capture together…', flush=True)
             start(str(DOWNLINK), "--http", "8091")

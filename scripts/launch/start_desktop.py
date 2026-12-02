@@ -30,9 +30,9 @@ def main():
         system = platform.system()
         target = app_path(ROOT / "desktop" / "dist", system, platform.machine())
         if not target.exists():
-            print("Build the desktop app first. In the desktop folder run: npm ci && npm run package",
-                  file=sys.stderr)
-            return 1
+            from scripts.launch.start_tracker import run
+            print("Desktop app is not packaged. Starting the operator window with the drone-backend tracker.")
+            return run()
         if system == "Darwin":
             subprocess.run(["open", str(target)], check=True)
         else:

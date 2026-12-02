@@ -23,7 +23,7 @@ class PortableLauncherTests(unittest.TestCase):
         popen.assert_not_called()
 
     @patch.object(launcher, 'check_requirements', return_value=0)
-    @patch.object(launcher, 'reachable', side_effect=lambda url: '/health' not in url)
+    @patch.object(launcher, 'reachable', side_effect=lambda url: '/health' not in url and '8090' not in url)
     @patch.object(launcher.subprocess, 'Popen')
     @patch.object(launcher.urllib.request, 'urlopen')
     @patch.object(launcher.webbrowser, 'open')
@@ -32,7 +32,7 @@ class PortableLauncherTests(unittest.TestCase):
         popen.return_value.poll.return_value = None
         self.assertEqual(launcher.run(), 0)
         started = [call.args[0][1:] for call in popen.call_args_list]
-        self.assertEqual(started[0], ['-u', '-m', 'visual_tracker.vlm_server'])
+        self.assertEqual(started[0][:3], ['-u', '-m', 'on_drone.main'])
         self.assertTrue(any(str(part).endswith('downlink.py') for args in started for part in args))
         browser.assert_called_once()
         self.assertIn('/#live', browser.call_args.args[0])

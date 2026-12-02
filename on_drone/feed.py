@@ -1,0 +1,243 @@
+"""Camera, YOLO, and VLM on the drone. The operator only picks a camera and displays this."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
+
+from on_drone.control.pursuit import PursuitController, TrackObservation
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def list_cameras() -> list[dict]:
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+            capture_output=True, text=True, timeout=8,
+        ).stderr
+        names = [
+            n.strip() for _, n in __import__("re").findall(r"\[(\d+)\] (.+)", out.split("video devices:")[1].split("audio devices:")[0])
+            if "Desk View" not in n and not n.startswith("Capture screen")
+        ]
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        names = []
+    if not names:
+        names = ["Camera 0"]
+    return [{"index": i, "name": name} for i, name in enumerate(names)]
+
+
+def pick_confirmed(targets: list[dict]) -> dict | None:
+    return next((t for t in targets if (t.get("verification") or {}).get("status") == "confirmed"), None)
+
+
+def sticks_for(pursuit: PursuitController, confirmed: dict | None, frame_w: int, frame_h: int, dt: float = 0.033) -> dict:
+    neutral = {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "throttle": 0.0}
+    if not confirmed or frame_w <= 0 or frame_h <= 0:
+        pursuit.reset()
+        return {"mode": "manual", "reason": "unconfirmed" if confirmed is None else "lost", "sticks": neutral, "bbox": None}
+    x1, y1, x2, y2 = confirmed["box"]
+    obs = TrackObservation(x1=x1, y1=y1, x2=x2, y2=y2, frame_w=frame_w, frame_h=frame_h, conf=float(confirmed.get("conf") or 0), track_id=confirmed.get("id"))
+    cmd = pursuit.step(obs, dt)
+    width, height = max(frame_w, 1), max(frame_h, 1)
+    return {
+        "mode": "autonomous",
+        "reason": "confirmed",
+        "sticks": {"roll": round(cmd.roll, 4), "pitch": round(cmd.pitch, 4), "yaw": round(cmd.yaw, 4), "throttle": round(cmd.throttle, 4)},
+        "bbox": [round(x1 / width, 4), round(y1 / height, 4), round((x2 - x1) / width, 4), round((y2 - y1) / height, 4)],
+    }
+
+
+def _weights() -> str:
+    for rel in ("runs/train/dut_v4_n960/weights/best.pt", "runs/train/dut_v3_n960/weights/best.pt", "yolo11n.pt"):
+        path = ROOT / rel
+        if path.exists():
+            return str(path)
+    return "yolo11n.pt"
+
+
+def _empty(source: int) -> dict:
+    return {
+        "error": None, "status": "SEARCHING", "fps": 0, "source_fps": 0, "frames": 0, "pos": 0, "total": 0,
+        "locked_pct": 0, "current_lock_s": 0, "longest_lock_s": 0, "reacquisitions": 0,
+        "targets": [], "primary": None, "candidate": None, "trail": [], "conf_hist": [], "phone": None,
+        "verification": {"enabled": True, "status": "pending"},
+        "settings": {"verify": True, "paused": False, "source": f"camera:{source}", "tracker": "motion", "model": "drone"},
+        "pursuit": {"mode": "manual", "reason": "lost", "sticks": {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "throttle": 0.0}, "bbox": None},
+    }
+
+
+class Feed:
+    def __init__(self, source: int | None = None) -> None:
+        self.source = source
+        self._restart = True
+        self._jpeg = b""
+        self._incoming: bytes | None = None
+        self._ready = threading.Event()
+        self._state = _empty(0 if source is None else source)
+        self._lock = threading.Lock()
+
+    def offer_jpeg(self, jpeg: bytes) -> None:
+        """Frame from the standalone app, which already asked for camera permission."""
+        with self._lock:
+            self._incoming = jpeg
+        self._ready.set()
+
+    def set_source(self, index: int) -> None:
+        with self._lock:
+            self.source = index
+            self._restart = True
+            self._state = {**self._state, "settings": {**self._state["settings"], "source": f"camera:{index}"}}
+
+    def snapshot(self) -> tuple[bytes, dict]:
+        with self._lock:
+            return self._jpeg, self._state
+
+    def ensure_vlm(self) -> None:
+        health = os.environ.get("VLM_URL", "http://127.0.0.1:8002/verify").rsplit("/", 1)[0] + "/health"
+        try:
+            urlopen(health, timeout=0.3).close()
+            return
+        except OSError:
+            pass
+        subprocess.Popen([sys.executable, "-m", "visual_tracker.vlm_server"], cwd=ROOT)
+
+    def run(self) -> None:
+        import cv2
+        from ultralytics import YOLO
+
+        from on_drone.vision.tracker import _tracks_from_result
+        from visual_tracker.drone_verifier import DroneVerifier
+
+        self.ensure_vlm()
+        model = YOLO(_weights())
+        verifier = DroneVerifier()
+        pursuit = PursuitController()
+        cap = None
+        opened = None
+        previous = time.monotonic()
+        while True:
+            with self._lock:
+                source, restart, incoming = self.source, self._restart, self._incoming
+                self._restart = False
+                self._incoming = None
+            if incoming:
+                frame = cv2.imdecode(__import__("numpy").frombuffer(incoming, dtype="uint8"), cv2.IMREAD_COLOR)
+                ok = frame is not None
+            elif source is None:
+                self._ready.wait(0.5)
+                self._ready.clear()
+                continue
+            else:
+                if cap is None or restart or opened != source:
+                    if cap is not None:
+                        cap.release()
+                    cap = cv2.VideoCapture(source)
+                    opened = source
+                    verifier.reset()
+                    pursuit.reset()
+                ok, frame = cap.read()
+            now = time.monotonic()
+            dt = min(0.2, max(1e-3, now - previous))
+            previous = now
+            if not ok:
+                time.sleep(0.05)
+                continue
+            result = model.track(frame, persist=True, conf=0.25, verbose=False, tracker="bytetrack.yaml")[0]
+            _w, _h, tracks = _tracks_from_result(result)
+            h, w = frame.shape[:2]
+            targets = [{"id": t.track_id, "conf": t.conf, "label": t.label, "box": [t.x1, t.y1, t.x2, t.y2], "range_m": None} for t in tracks]
+            verifier.update(frame, targets)
+            confirmed = pick_confirmed(targets)
+            pursuit_state = sticks_for(pursuit, confirmed, w, h, dt)
+            out = frame.copy()
+            for target in targets:
+                x1, y1, x2, y2 = [int(v) for v in target["box"]]
+                cv2.rectangle(out, (x1, y1), (x2, y2), (185, 197, 108) if target is confirmed else (160, 160, 160), 2)
+            encoded, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            state = _empty(0 if source is None else source)
+            state.update({
+                "status": "LOCKED" if confirmed else ("REVIEWING" if targets else "SEARCHING"),
+                "fps": round(1 / dt, 1), "source_fps": round(1 / dt, 1),
+                "targets": targets[:5], "primary": confirmed, "candidate": targets[0] if targets else None,
+                "verification": {"enabled": True, **((confirmed or targets[0] if targets else {}).get("verification") or {})},
+                "pursuit": pursuit_state,
+            })
+            with self._lock:
+                if encoded:
+                    self._jpeg = buf.tobytes()
+                self._state = state
+
+
+def serve(feed: Feed, port: int = 8090) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):  # noqa: N802
+            path = urlparse(self.path).path
+            if path == "/cameras":
+                body, ctype = json.dumps(list_cameras()).encode(), "application/json"
+            elif path == "/camera":
+                index = int(parse_qs(urlparse(self.path).query).get("index", ["0"])[0])
+                feed.set_source(index)
+                body, ctype = b'{"ok":true}', "application/json"
+            elif path == "/state.json":
+                body, ctype = json.dumps(feed.snapshot()[1]).encode(), "application/json"
+            elif path == "/stream.mjpg":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    while True:
+                        jpg, _state = feed.snapshot()
+                        if jpg:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
+                        time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                return
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802
+            if urlparse(self.path).path != "/frame":
+                self.send_error(404)
+                return
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400)
+                return
+            body = self.rfile.read(n) if n else b""
+            if not body.startswith(b"\xff\xd8"):
+                self.send_error(415)
+                return
+            feed.offer_jpeg(body)
+            out = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Drone backend: {server.server_address[1]}", flush=True)
+    return server

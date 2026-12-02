@@ -160,6 +160,41 @@ class VisionTracker:
             classes=self.classes,
         )
 
+    def annotated_frames(
+        self,
+    ) -> Iterator[tuple[int, int, list[VisionTrack], bytes]]:
+        """Yield ``(frame_w, frame_h, tracks, jpeg)`` from the camera.
+
+        The JPEG is the annotated frame so the operator page can show the
+        same picture the tracker is using. An empty JPEG means the frame
+        could not be encoded.
+        """
+        yolo_cls = _require_yolo_class()
+        model = self.model
+        if isinstance(model, (str, Path)):
+            model = yolo_cls(os.fspath(model))
+        kwargs: dict[str, Any] = {
+            "source": self.source,
+            "stream": True,
+            "persist": True,
+            "conf": self.conf,
+            "imgsz": self.imgsz,
+            "device": self.device,
+            "tracker": self.tracker,
+            "verbose": False,
+        }
+        if self.classes is not None:
+            kwargs["classes"] = self.classes
+        results = model.track(**kwargs)
+        try:
+            for result in results:
+                frame_w, frame_h, tracks = _tracks_from_result(result)
+                yield frame_w, frame_h, tracks, _jpeg_of(result)
+        finally:
+            close = getattr(results, "close", None)
+            if callable(close):
+                close()
+
     def pick_target(
         self, tracks: list[VisionTrack], preferred_id: int | None = None
     ) -> VisionTrack | None:
@@ -217,6 +252,20 @@ def _label_for(cls_id: Any, names: Mapping[Any, Any]) -> str:
         if key in names:
             return str(names[key])
     return "object"
+
+
+def _jpeg_of(result: Any) -> bytes:
+    image = result.plot() if hasattr(result, "plot") else getattr(result, "orig_img", None)
+    if image is None:
+        return b""
+    try:
+        import cv2
+    except ImportError:
+        return b""
+    ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+    if not ok:
+        return b""
+    return buf.tobytes()
 
 
 def _tracks_from_result(result: Any) -> tuple[int, int, list[VisionTrack]]:

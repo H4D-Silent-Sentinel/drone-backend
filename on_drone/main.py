@@ -21,13 +21,14 @@ def parse_operator(text: str) -> tuple[str, int]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Pursuer on-drone loop")
     p.add_argument("--backend", default="null", choices=["null", "mavlink", "msp", "crsf"])
-    p.add_argument("--source", default="0", help="camera index or path (wired later)")
+    p.add_argument("--source", default="app", help="app uses the standalone camera; a number opens that camera")
     p.add_argument("--src-id", default="chaser-1", help="ROAREE visual src id")
     p.add_argument("--rate", type=float, default=30.0, help="control loop Hz")
     p.add_argument("--autonomous", action="store_true", help="simulate mode switch ON")
     p.add_argument("--sim", action="store_true", help="fly a locked simulated target; no camera")
     p.add_argument("--operator", default="127.0.0.1:47010", help="operator visual listener")
     p.add_argument("--no-telemetry", action="store_true", help="skip UDP to the operator")
+    p.add_argument("--http", type=int, default=8090, help="camera and track feed for the operator")
     return p.parse_args()
 
 
@@ -40,6 +41,16 @@ def observation(track: VisionTrack) -> TrackObservation:
 
 def main() -> None:
     args = parse_args()
+    if not args.sim:
+        from on_drone.feed import Feed, serve
+
+        feed = Feed(int(args.source) if str(args.source).isdigit() else None)
+        serve(feed, args.http)
+        try:
+            feed.run()
+        except KeyboardInterrupt:
+            print("stopping")
+        return
     host, port = parse_operator(args.operator)
     fc = create_backend(args.backend)
     fc.connect()
