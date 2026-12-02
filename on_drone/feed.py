@@ -108,7 +108,10 @@ class Feed:
             return
         except OSError:
             pass
-        subprocess.Popen([sys.executable, "-m", "visual_tracker.vlm_server"], cwd=ROOT)
+        env = os.environ.copy()
+        env["HF_HOME"] = str(ROOT / ".venv" / "huggingface")
+        env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        subprocess.Popen([sys.executable, "-m", "visual_tracker.vlm_server"], cwd=ROOT, env=env)
 
     def run(self) -> None:
         import cv2

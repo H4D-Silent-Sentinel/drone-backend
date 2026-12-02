@@ -30,8 +30,13 @@ def main():
         system = platform.system()
         target = app_path(ROOT / "desktop" / "dist", system, platform.machine())
         if not target.exists():
+            electron = ROOT / "desktop" / "node_modules" / ".bin" / "electron"
+            if electron.is_file():
+                print("Opening the standalone app. It asks for the camera and sends frames to the drone tracker.")
+                subprocess.Popen([str(electron), str(ROOT / "desktop")], start_new_session=True)
+                return 0
             from scripts.launch.start_tracker import run
-            print("Desktop app is not packaged. Starting the operator window with the drone-backend tracker.")
+            print("Desktop app is not installed. Starting the operator window with the drone-backend tracker.")
             return run()
         if system == "Darwin":
             subprocess.run(["open", str(target)], check=True)
