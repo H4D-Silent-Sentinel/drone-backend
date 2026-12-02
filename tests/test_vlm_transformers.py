@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from vlm_server import (
+from visual_tracker.vlm_server import (
     CLASS_CODES, DEFAULT_MODEL, MLXBackend, TRANSFORMERS_MODEL, TRANSFORMERS_REVISION,
     TransformersBackend, make_backend,
 )
@@ -18,7 +18,7 @@ class BackendSelectionTests(unittest.TestCase):
             ("Darwin", "arm64", MLXBackend), ("Darwin", "x86_64", TransformersBackend),
             ("Windows", "AMD64", TransformersBackend), ("Linux", "aarch64", TransformersBackend),
         ):
-            with self.subTest(system=system, machine=machine), patch("vlm_server.platform.system", return_value=system), patch("vlm_server.platform.machine", return_value=machine):
+            with self.subTest(system=system, machine=machine), patch("visual_tracker.vlm_server.platform.system", return_value=system), patch("visual_tracker.vlm_server.platform.machine", return_value=machine):
                 self.assertIsInstance(make_backend(), expected)
                 self.assertIsInstance(make_backend("transformers"), TransformersBackend)
                 self.assertIsInstance(make_backend("mlx"), MLXBackend)
@@ -64,7 +64,7 @@ class TransformersTests(unittest.TestCase):
         backend = TransformersBackend(device=device)
         with (
             patch.dict(sys.modules, self.modules),
-            patch("vlm_server.version", return_value="test-version"),
+            patch("visual_tracker.vlm_server.version", return_value="test-version"),
             patch.object(self.torch.cuda, "is_available", return_value=cuda),
             patch.object(self.torch.cuda, "is_bf16_supported", return_value=bf16) as supports_bf16,
         ):

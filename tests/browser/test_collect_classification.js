@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
 const html = fs.readFileSync(path.join(root, 'dashboard/index.html'), 'utf8');
 const source = fs.readFileSync(path.join(root, 'dashboard/collect.js'), 'utf8');
-const labels = [...fs.readFileSync(path.join(root, 'candidate_labels.py'), 'utf8').split('LABELS = (')[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+const labels = [...fs.readFileSync(path.join(root, 'visual_tracker/candidate_labels.py'), 'utf8').split('LABELS = (')[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
 const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
 assert.equal(ids.length, new Set(ids).size);
 const drawnLabels = [], elements = {};

@@ -5,7 +5,7 @@ import unittest
 import cv2
 import numpy as np
 
-from drone_verifier import DroneVerifier, crop_target, validate_verdict
+from visual_tracker.drone_verifier import DroneVerifier, crop_target, validate_verdict
 
 
 class VerifierTests(unittest.TestCase):

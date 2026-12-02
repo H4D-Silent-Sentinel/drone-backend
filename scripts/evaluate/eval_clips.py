@@ -20,7 +20,6 @@ from ultralytics import YOLO
 # (file, start_s, end_s, description)
 CLIPS = [
     ("footage/blm_drone_training.webm", 0, 30, "small drone against the sky (hard)"),
-    ("footage/army_balikatan_fpv.webm", 47, 53, "medium drone in flight over water"),
     ("footage/makers_party_uav.webm", 0, 50, "close-up quadcopter (easy)"),
 ]
 DRONE_LIKE = {"airplane", "bird", "kite", "drone", "uav"}

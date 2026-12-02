@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pursuer"
+version = "0.1.0"
+description = "On-drone autonomous pursuit with TBS Tango 2 manual override for Silent Sentinel"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+vision = ["ultralytics>=8.3", "opencv-python-headless>=4.8", "torch"]
+mavlink = ["pymavlink>=2.4"]
+
+[project.scripts]
+pursuer = "on_drone.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["on_drone*", "ground*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,4 +1,4 @@
-"""Phone as chaser-1: https upload of frames + pose, and the pose the engine reports."""
+"""HTTPS upload and retrieval of phone camera frames."""
 import json
 import ssl
 import tempfile
@@ -6,14 +6,14 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-import phone_feed
+from visual_tracker import phone_feed
 
 
-def post(url, body, pose):
+def post(url, body):
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # self-signed, as on the phone after "visit anyway"
     req = urllib.request.Request(url + "/frame", data=body, method="POST",
-                                 headers={"Content-Type": "image/jpeg", "X-Pose": json.dumps(pose)})
+                                 headers={"Content-Type": "image/jpeg"})
     return json.loads(urllib.request.urlopen(req, context=ctx, timeout=5).read())
 
 
@@ -29,25 +29,21 @@ class PhoneFeedTests(unittest.TestCase):
         self.feed.stop()
         self.tmp.cleanup()
 
-    def test_page_frames_and_pose_over_https(self):
+    def test_page_and_frames_over_https(self):
         ctx = ssl.create_default_context()
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
         page = urllib.request.urlopen(self.url + "/", context=ctx, timeout=5).read()
-        self.assertIn(b"chaser-1", page)
-        st = post(self.url, b"\xff\xd8jpeg", {"lat": 40.8081, "lon": -73.9639, "alt_m": 12, "acc_m": 6,
-                                                "heading": 92.4, "pitch": 7.5})
+        self.assertIn(b"Phone camera", page)
+        st = post(self.url, b"\xff\xd8jpeg")
+        self.assertEqual(set(st), {"url", "error", "frames", "frame_age_s"})
         self.assertEqual(st["frames"], 1)
         seq, jpeg = self.feed.wait_frame(0, timeout=1)
         self.assertEqual((seq, jpeg), (1, b"\xff\xd8jpeg"))
-        pose = self.feed.live_pose()
-        self.assertEqual(pose, {"cam_lat": 40.8081, "cam_lon": -73.9639, "cam_alt": 12.0, "yaw": 92.4, "pitch": 7.5})
 
-    def test_no_gps_fix_means_no_position(self):
-        post(self.url, b"x", {"heading": 10.0, "pitch": 0.0})  # compass works, GPS not yet
-        self.assertIsNone(self.feed.live_pose())
-        self.assertEqual(self.feed.status()["heading"], 10.0)
+    def test_status_before_any_frame(self):
+        self.assertEqual(self.feed.status()["frames"], 0)
+        self.assertIsNone(self.feed.status()["frame_age_s"])
 
-    def test_stale_pose_is_dropped(self):
-        self.feed.put(b"x", {"lat": 1.0, "lon": 2.0, "heading": 3.0}, now=1000.0)
-        self.assertIsNotNone(self.feed.live_pose(now=1001.0))
-        self.assertIsNone(self.feed.live_pose(now=1000.0 + phone_feed.POSE_FRESH_S + 1))
+    def test_status_reports_frame_age(self):
+        self.feed.put(b"x", now=1000.0)
+        self.assertEqual(self.feed.status(now=1001.5)["frame_age_s"], 1.5)

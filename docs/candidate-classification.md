@@ -1,6 +1,6 @@
 # Candidate object classification
 
-The existing v3 YOLO detector proposes candidate boxes. Its selected crop is then classified by the resident local VLM into one of the 35 classes in [`candidate_labels.py`](../candidate_labels.py). The single `drone` class includes quadcopters, FPV drones, multirotors, and fixed-wing unmanned aircraft. Crewed airplanes and helicopters have separate labels; `other` covers uncertain or unlisted objects. There is no second YOLO model or agreement stage.
+The existing v3 YOLO detector proposes candidate boxes. Its selected crop is then classified by the resident local VLM into one of the 35 classes in [`candidate_labels.py`](../visual_tracker/candidate_labels.py). The single `drone` class includes quadcopters, FPV drones, multirotors, and fixed-wing unmanned aircraft. Crewed airplanes and helicopters have separate labels; `other` covers uncertain or unlisted objects. There is no second YOLO model or agreement stage.
 
 The scorer maps the ordered classes to single-token letter codes, reads the first answer token, and constructs JSON containing `label` and `is_drone`. `is_drone` is true exactly when `label` is `drone`. It does not ask the model to generate a confidence number. The true label used for evaluation is never sent to the VLM.
 

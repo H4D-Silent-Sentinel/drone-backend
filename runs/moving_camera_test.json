@@ -1,5 +1,5 @@
 {
- "model": "/Users/noahcho/Documents/School/Fall 2026/Hacking 4 Defense/yolo-tracker/runs/train/dut_v3_n960/weights/best.pt",
+ "model": "runs/train/dut_v3_n960/weights/best.pt",
  "rows": [
   {
    "clip": "video10",
