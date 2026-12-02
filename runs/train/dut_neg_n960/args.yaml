@@ -12,7 +12,7 @@ save_period: -1
 cache: false
 device: mps
 workers: 8
-project: /Users/noahcho/Documents/School/Fall 2026/Hacking 4 Defense/yolo-tracker/runs/train
+project: runs/train
 name: dut_neg_n960
 exist_ok: true
 pretrained: true
@@ -112,4 +112,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: tracktrack.yaml
-save_dir: /Users/noahcho/Documents/School/Fall 2026/Hacking 4 Defense/yolo-tracker/runs/train/dut_neg_n960
+save_dir: runs/train/dut_neg_n960

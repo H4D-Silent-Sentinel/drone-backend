@@ -7,7 +7,9 @@ import sys
 
 from scripts.launch.check_requirements import main as check_requirements
 
-ROOT = Path(__file__).resolve().parents[2]
+TRACKER = Path(__file__).resolve().parents[2]
+OPERATOR = TRACKER.parent / "operator"
+ROOT = OPERATOR if (OPERATOR / "desktop").is_dir() else TRACKER
 
 
 def app_path(dist, system, machine):
@@ -28,9 +30,14 @@ def main():
         system = platform.system()
         target = app_path(ROOT / "desktop" / "dist", system, platform.machine())
         if not target.exists():
-            print("Build the desktop app first. In the desktop folder run: npm ci && npm run package",
-                  file=sys.stderr)
-            return 1
+            electron = ROOT / "desktop" / "node_modules" / ".bin" / "electron"
+            if electron.is_file():
+                print("Opening the standalone app. It asks for the camera and sends frames to the drone tracker.")
+                subprocess.Popen([str(electron), str(ROOT / "desktop")], start_new_session=True)
+                return 0
+            from scripts.launch.start_tracker import run
+            print("Desktop app is not installed. Starting the operator window with the drone-backend tracker.")
+            return run()
         if system == "Darwin":
             subprocess.run(["open", str(target)], check=True)
         else:

@@ -14,10 +14,12 @@ fi
 mkdir -p "$app/Contents/MacOS" .venv/swift-module-cache
 rm -f "$stamp" "$app/Contents/.build-complete"
 cp native/Info.plist "$app/Contents/Info.plist"
+echo "Building the native Visual Tracker app. The first build may take a few minutes…"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
   -module-cache-path "$PWD/.venv/swift-module-cache" \
   -framework AppKit -framework AVFoundation native/main.swift \
   -o "$app/Contents/MacOS/VisualTracker"
+echo "Build finished. Signing the local app…"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 touch "$stamp"

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from PIL import Image
-from classification_data import export_collection, load_annotations, remove_clip_annotations, save_annotation
+from visual_tracker.classification_data import export_collection, load_annotations, remove_clip_annotations, save_annotation
 from scripts.evaluate.test_classification import load_manifest
 
 

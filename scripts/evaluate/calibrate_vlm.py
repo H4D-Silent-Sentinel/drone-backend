@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from vlm_confidence import finite_number, score_margin, sigmoid, validate_calibration
+from visual_tracker.vlm_confidence import finite_number, score_margin, sigmoid, validate_calibration
 
 
 def load_records(path):

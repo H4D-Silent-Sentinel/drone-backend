@@ -1,6 +1,6 @@
 """Make motion-blurred copies of a random quarter of the v4 training images (train_blur), same labels.
 
-A moving camera (our chaser drone) smears the target. Random blur length 7-21 px, random direction.
+A moving camera smears the target. Random blur length 7-21 px, random direction.
 Run after prepare_ratio1.py: .venv/bin/python scripts/data/prepare_blur.py
 """
 import random

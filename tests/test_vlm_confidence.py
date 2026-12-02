@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from scripts.evaluate.calibrate_vlm import evaluate_records, fit_calibration, load_records, main, validate_splits
-from vlm_confidence import load_calibration, score_margin, validate_calibration
+from visual_tracker.vlm_confidence import load_calibration, score_margin, validate_calibration
 
 
 IDENTITY = {"model": "test-model", "prompt_hash": "test-prompt"}

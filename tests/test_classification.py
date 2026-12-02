@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from candidate_labels import DRONE_LABEL, LABELS, OTHER_LABEL
+from visual_tracker.candidate_labels import DRONE_LABEL, LABELS, OTHER_LABEL
 from scripts.evaluate.test_classification import evaluate_record, load_manifest, main, summarize, validate_box, validate_truth
 
 

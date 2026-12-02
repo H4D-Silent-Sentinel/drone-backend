@@ -4,6 +4,7 @@ desktop/node_modules/
 desktop/dist/
 __pycache__/
 *.pyc
+.pytest_cache/
 .DS_Store
 
 # Data: too large for git, and the public datasets/clips have their own licenses.
