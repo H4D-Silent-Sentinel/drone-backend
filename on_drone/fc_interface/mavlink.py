@@ -43,6 +43,7 @@ class MavlinkConfig:
     max_climb_mps: float = 2.0  # |throttle| = 1 -> this climb or sink rate
     max_yaw_rate_dps: float = 60.0  # |yaw| = 1 -> this turn rate
     hand_back_mode: str = "LOITER"  # where hand_back() puts the FC: the pilot flies, GPS holds position
+    # add "standoff": <channel> to read the pilot's follow-distance knob from the radio
     rc_map: dict = field(default_factory=lambda: {"roll": 1, "pitch": 2, "throttle": 3, "yaw": 4, "mode": 5})
     heartbeat_timeout_s: float = 2.0
     rc_timeout_s: float = 1.0
@@ -186,8 +187,10 @@ class MavlinkFlightController(FlightController):
         c, m = rc["chans"], self.cfg.rc_map
         rssi = rc["rssi"]
         lq = 100.0 if rssi in (None, 255) else rssi * 100.0 / 254.0  # 255 = FC doesn't know
+        standoff = c.get(m["standoff"]) if m.get("standoff") else None
         return RcChannels(roll=c[m["roll"]], pitch=c[m["pitch"]], yaw=c[m["yaw"]],
-                          throttle=c[m["throttle"]], mode_switch=c[m["mode"]], lq=lq)
+                          throttle=c[m["throttle"]], mode_switch=c[m["mode"]], lq=lq,
+                          standoff=standoff or None)
 
     # -- commands -----------------------------------------------------------------------
     def send_sticks(self, cmd: StickCommand) -> None:

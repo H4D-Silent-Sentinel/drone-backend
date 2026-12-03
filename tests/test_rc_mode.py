@@ -41,3 +41,12 @@ def test_extreme_pwm_clamps_to_full_deflection():
     rc = RcChannels(roll=2500)
     assert stick_deflection(rc) == 1.0
     assert stick_deflection(rc) <= 1.0
+
+
+def test_throttle_position_and_standoff_knob():
+    from on_drone.modes.rc import standoff_from_rc, throttle_position
+    assert throttle_position(RcChannels(throttle=1000)) == 0.0
+    assert throttle_position(RcChannels(throttle=1500)) == 0.5
+    assert to_mode_inputs(RcChannels(throttle=2000), has_track=True).throttle == 1.0
+    assert standoff_from_rc(RcChannels(), 8, 40) is None
+    assert standoff_from_rc(RcChannels(standoff=1500), 8, 40) == 24.0

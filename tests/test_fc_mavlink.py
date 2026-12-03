@@ -223,3 +223,19 @@ def test_bench_backend_uses_the_laptop_link(switch, deflection, expect):
     got = m.update(mode_inputs(NullFlightController(), _LaptopTango(switch, deflection),
                                has_track=True, bench_autonomous=not switch))
     assert got is expect
+
+
+def test_moving_the_throttle_after_engaging_is_a_breakout():
+    m = ModeManager()
+    fc, conn = fc_with(heartbeat("GUIDED"), rc(mode_sw=2000, throttle=1500))
+    assert m.update(mode_inputs(fc, has_track=True, bench_autonomous=False)) is FlightMode.AUTONOMOUS
+    feed(fc, conn, rc(mode_sw=2000, throttle=1800))  # pilot pushes throttle to climb away
+    assert m.update(mode_inputs(fc, has_track=True, bench_autonomous=False)) is FlightMode.MANUAL
+    assert m.reason == "stick_breakout"
+
+
+def test_standoff_knob_read_from_the_radio_when_mapped():
+    fc, _ = fc_with(heartbeat("GUIDED"), rc(mode_sw=2000))
+    assert fc.read_rc().standoff is None
+    fc.cfg.rc_map["standoff"] = 6
+    assert fc.read_rc().standoff is not None

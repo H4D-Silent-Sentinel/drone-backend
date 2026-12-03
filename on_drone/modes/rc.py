@@ -25,6 +25,7 @@ class RcChannels:
     throttle: int = 1000
     mode_switch: int = 1000  # low = manual, high = autonomous
     lq: float = 100.0  # 0-100 if known
+    standoff: int | None = None  # optional knob/slider channel for the follow distance
 
 
 def _clamp_pwm(us: int) -> int:
@@ -36,6 +37,18 @@ def stick_deflection(rc: RcChannels) -> float:
     axes = (_clamp_pwm(rc.roll), _clamp_pwm(rc.pitch), _clamp_pwm(rc.yaw))
     deflection = max(abs(axis - PWM_CENTER_US) / STICK_FULL_US for axis in axes)
     return max(0.0, min(1.0, deflection))
+
+
+def throttle_position(rc: RcChannels) -> float:
+    """Throttle stick 0 (1000 us, idle) .. 1 (2000 us, full)."""
+    return (_clamp_pwm(rc.throttle) - PWM_MIN_US) / (PWM_MAX_US - PWM_MIN_US)
+
+
+def standoff_from_rc(rc: RcChannels, min_m: float, max_m: float) -> float | None:
+    """The standoff knob (1000..2000 us) mapped onto min_m..max_m, or None if not mapped."""
+    if rc.standoff is None:
+        return None
+    return min_m + (_clamp_pwm(rc.standoff) - PWM_MIN_US) / (PWM_MAX_US - PWM_MIN_US) * (max_m - min_m)
 
 
 def switch_is_autonomous(rc: RcChannels, threshold_us: int = 1700) -> bool:
@@ -59,4 +72,5 @@ def to_mode_inputs(
         has_track=has_track,
         fc_healthy=fc_healthy,
         fc_guided=fc_guided,
+        throttle=throttle_position(rc),
     )

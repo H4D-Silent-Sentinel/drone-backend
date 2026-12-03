@@ -3,6 +3,16 @@
 Manual override is a hardware property of the Crossfire RX → FC path.
 This module only decides whether the companion computer is allowed to
 inject stick commands. It never gates the radio.
+
+Takeover rules (the pilot always wins):
+  * roll, pitch or yaw at or past `stick_breakout`, or the throttle stick moved
+    by `stick_breakout` (on the -1..1 stick scale) from where it was when
+    autonomy engaged, forces MANUAL;
+  * after a breakout autonomy stays off ("breakout_latched") until the pilot
+    re-arms on purpose: the mode switch seen low, or the FC seen out of GUIDED
+    (hand_back puts it in LOITER; flipping back to GUIDED is the pilot's act).
+    A stick correction is never followed by a surprise re-engage;
+  * on the bench path, losing tango fly latches the same way.
 """
 
 from __future__ import annotations
@@ -23,58 +33,89 @@ class ModeInputs:
 
     switch_autonomous: bool = False
     radio_lq: float = 100.0  # 0–100, Crossfire link quality
-    stick_deflection: float = 0.0  # max |axis| on roll/pitch/yaw/throttle, 0–1
+    stick_deflection: float = 0.0  # max |axis| on roll/pitch/yaw, 0–1
     has_track: bool = False
     fc_healthy: bool = True
     # The FC's own mode: True = GUIDED (the pilot put it there with the Tango switch),
     # False = any other mode, None = this backend can't tell (null bench backend).
     fc_guided: bool | None = None
+    throttle: float | None = None  # pilot's throttle stick 0 (idle) .. 1 (full), None if unknown
+    link_lost: bool = False  # bench path: tango fly not heard (unplugged, stale, or never started)
 
 
 @dataclass
 class ModeConfig:
     min_lq: float = 50.0
     stick_breakout: float = 0.25
-    lost_track_hold_s: float = 1.0
+    lost_track_hold_s: float = 2.0  # coast toward where the target went before handing back
 
 
 class ModeManager:
     """Decide whether companion injection is allowed."""
 
-    def __init__(self, config: ModeConfig | None = None) -> None:
+    def __init__(self, config: ModeConfig | None = None, clock=monotonic) -> None:
         self.config = config or ModeConfig()
+        self.clock = clock
         self.mode = FlightMode.MANUAL
         self._lost_track_since: float | None = None
+        self._latched = False
+        self._engaged_throttle: float | None = None
         self.reason = "boot_manual"
 
     def update(self, inputs: ModeInputs) -> FlightMode:
         cfg = self.config
 
         if not inputs.fc_healthy:
-            return self._set(FlightMode.MANUAL, "fc_unhealthy")
+            return self._manual("fc_unhealthy")
         if inputs.fc_guided is False:  # the pilot (or a failsafe) has the aircraft
-            return self._set(FlightMode.MANUAL, "fc_not_guided")
+            self._latched = False  # re-entering GUIDED is the pilot's deliberate re-arm
+            return self._manual("fc_not_guided")
         if inputs.radio_lq < cfg.min_lq:
-            return self._set(FlightMode.MANUAL, "radio_lq_low")
-        if inputs.stick_deflection >= cfg.stick_breakout:
-            return self._set(FlightMode.MANUAL, "stick_breakout")
+            return self._manual("radio_lq_low")
+        if inputs.link_lost:
+            self._latched = True  # when it comes back, the pilot re-arms with the switch
+            return self._manual("tango_link_lost")
+        if self._breakout(inputs):
+            self._latched = True
+            return self._manual("stick_breakout")
         if not inputs.switch_autonomous:
-            return self._set(FlightMode.MANUAL, "switch_manual")
+            self._latched = False
+            return self._manual("switch_manual")
+        if self._latched:
+            return self._manual("breakout_latched")
 
+        if self._engaged_throttle is None and inputs.throttle is not None:
+            self._engaged_throttle = inputs.throttle
         if inputs.has_track:
             self._lost_track_since = None
             return self._set(FlightMode.AUTONOMOUS, "tracking")
 
-        now = monotonic()
+        now = self.clock()
         if self._lost_track_since is None:
             self._lost_track_since = now
         if now - self._lost_track_since > cfg.lost_track_hold_s:
-            return self._set(FlightMode.MANUAL, "lost_track")
-        # Brief coast: stay autonomous but caller should send hold sticks.
+            return self._manual("lost_track")
+        # Brief coast: stay autonomous; the pursuit controller steers toward where the target went.
         return self._set(FlightMode.AUTONOMOUS, "lost_track_hold")
+
+    def throttle_moved(self, inputs: ModeInputs) -> float:
+        """How far the throttle stick moved since autonomy engaged, on the -1..1 stick scale."""
+        if self._engaged_throttle is None or inputs.throttle is None:
+            return 0.0
+        return abs(inputs.throttle - self._engaged_throttle) * 2.0
 
     def companion_may_command(self) -> bool:
         return self.mode is FlightMode.AUTONOMOUS
+
+    def _breakout(self, inputs: ModeInputs) -> bool:
+        limit = self.config.stick_breakout
+        return inputs.stick_deflection >= limit or self.throttle_moved(inputs) >= limit
+
+    def _manual(self, reason: str) -> FlightMode:
+        self._engaged_throttle = None
+        if reason != "lost_track":
+            self._lost_track_since = None
+        return self._set(FlightMode.MANUAL, reason)
 
     def _set(self, mode: FlightMode, reason: str) -> FlightMode:
         self.mode = mode

@@ -96,7 +96,8 @@ What happens:
 |---|---|---|
 | Mode switch high | GUIDED | flies: velocity setpoints at the loop rate |
 | Mode switch low or middle | LOITER / ALT_HOLD at once; ignores the Jetson | sees the mode, stops sending (`fc_not_guided`) |
-| Pushes roll, pitch or yaw ≥ 25% while in GUIDED | stays GUIDED until asked | stops, hovers, asks the FC for LOITER (`stick_breakout`); the pilot cycles the switch to give autonomy back |
+| Pushes roll, pitch or yaw ≥ 25%, or moves the throttle ≥ 12.5% of its travel from where it sat when autonomy engaged, while in GUIDED | stays GUIDED until asked | stops, hovers, asks the FC for LOITER (`stick_breakout`). Autonomy stays off (`breakout_latched`) until the pilot re-arms on purpose: switch seen low, or the FC seen out of GUIDED and flipped back. Letting go of the sticks never re-engages it |
+| Lets go of the target for a moment (it ducks behind a building) | stays GUIDED | keeps turning toward where it was heading for 2 s (`lost_track_hold`), then hovers and hands back (`lost_track`) |
 | Kill switch | motors stop | irrelevant |
 | Tango out of range | its RC failsafe (RTL/LAND) | sees the mode change or the lost radio, stops |
 
@@ -112,15 +113,32 @@ On the Jetson:
 
 1. Run YOLO + ByteTrack with the weights in this checkout.
 2. Select target track ID (operator cue from ROAREE, or highest-conf drone class).
-3. Compute image-plane errors:
+3. Work out where the target is, in physical units (`on_drone/control/pursuit.py`):
 
 ```
-error_x = (cx - frame_w/2) / (frame_w/2)   # yaw / roll
-error_y = (cy - frame_h/2) / (frame_h/2)   # pitch / throttle
-error_z = (target_box_area - desired) / desired   # forward speed proxy
+bearing   = atan((cx - frame_w/2) / focal_px)                 # deg, + = right
+elevation = atan((frame_h/2 - cy) / focal_px) + camera tilt   # deg, + = above
+range     = target_span_m * focal_px / span_px                # m; the mil relation:
+                                                              # range = size x 1000 / mils
+focal_px  = (frame_w/2) / tan(hfov/2)
 ```
 
-4. PID → `StickCommand` at 20–50 Hz.
+   Each is smoothed with an alpha-beta filter, so the controller also knows how fast the target is moving across the view and how fast the range is opening. A box cut off by the frame edge gives no range. A box only a few pixels wide is treated as far away: the pursuer closes at half speed until it can measure.
+
+4. Follow → `StickCommand` at 20–50 Hz:
+
+| Axis | Law |
+|---|---|
+| yaw rate | turn toward the bearing, plus a lead term for the target's own angular rate around us |
+| forward | hold the standoff distance; feed forward how fast the range is opening. Closing speed only once the target is within ~10–35° of straight ahead (turn first, then go), scaled down at low detection confidence, and capped by a braking curve so it never closes inside `--min-range` (backs off if inside) |
+| climb | match the target's height: range × sin(elevation), plus `--height-offset` |
+
+   Commands are rate-limited (gentle to speed up, quicker to slow down). When the track drops out the estimates keep predicting for 2 s, so the pursuer keeps turning toward where the target was going instead of stopping dead.
+
+   Options: `--standoff 15` (m), `--min-range 6`, `--target-size 0.35` (m tip to tip), `--hfov 78` (camera), `--camera-tilt 0`, `--height-offset 0`. The pilot can change the standoff in flight with a knob: add `"standoff": <channel>` to `MavlinkConfig.rc_map` for the drone's own radio (knob range `--standoff-min`..`--standoff-max`), or a `standoff` axis in tango's flight map on the bench.
+
+   While the pilot flies, the pursuer still tracks (it sends nothing), so range and bearing stay current and autonomy starts smoothly from hover. It replies to `tango fly` with `pursuer_status` (mode, reason, range, bearing, elevation, standoff) at 5 Hz, and adds `range_m` to each track it reports to ROAREE.
+
 5. Emit `visual` JSON to ROAREE so the operator UI shows the chase.
 
 The operator dashboard stays on the ground. Live pursuit inference does not depend on the laptop.
@@ -145,3 +163,5 @@ No stick commands are generated on the ground for flight. Ground only displays a
 - [ ] Geofence / max altitude set on FC
 - [ ] `null` backend bench test of PID before any live FC backend
 - [ ] Lost-track and lost-link behaviors rehearsed on a tether or short hop
+- [ ] `--hfov` and `--target-size` set for the real camera and target; range checked against a measured distance before trusting `--standoff`
+- [ ] Breakout latch rehearsed: yank a stick, let go, confirm it stays manual until the switch is cycled

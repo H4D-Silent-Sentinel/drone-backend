@@ -5,14 +5,17 @@ from __future__ import annotations
 import argparse
 import time
 
-from on_drone.control.pursuit import PursuitController, TrackObservation
+from on_drone.control.pursuit import CameraModel, PursuitConfig, PursuitController, TrackObservation, estimate_range
 from on_drone.fc_interface.base import StickCommand, create_backend
 from on_drone.modes.manager import FlightMode, ModeInputs, ModeManager
-from on_drone.modes.rc import to_mode_inputs
+from on_drone.modes.rc import standoff_from_rc, to_mode_inputs
 from on_drone.sim_track import simulated_track
 from on_drone.telemetry.roaree_link import RoareeEndpoints, RoareeLink, sticks_payload, track_payload
 from on_drone.telemetry.tango_link import TangoLink
 from on_drone.vision.tracker import VisionTrack, VisionTracker
+
+
+STATUS_HZ = 5.0  # pursuer_status replies to tango fly
 
 
 def parse_operator(text: str) -> tuple[str, int]:
@@ -36,7 +39,33 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--http", type=int, default=8090, help="camera and track feed for the operator")
     p.add_argument("--no-tango-link", action="store_true",
                     help="bench only: skip the tango fly override link and use --autonomous as a fixed switch")
+    g = p.add_argument_group("following")
+    g.add_argument("--standoff", type=float, default=15.0, help="distance to hold from the target, m "
+                   "(the pilot can change it with the Tango's standoff knob)")
+    g.add_argument("--min-range", type=float, default=6.0, help="never close inside this, m")
+    g.add_argument("--standoff-min", type=float, default=8.0, help="standoff at the knob's low end, m")
+    g.add_argument("--standoff-max", type=float, default=40.0, help="standoff at the knob's high end, m")
+    g.add_argument("--target-size", type=float, default=0.35, help="target tip-to-tip size for range, m")
+    g.add_argument("--hfov", type=float, default=78.0, help="chaser camera horizontal field of view, deg")
+    g.add_argument("--camera-tilt", type=float, default=0.0, help="camera pitched up (+) / down (-), deg")
+    g.add_argument("--height-offset", type=float, default=0.0, help="hold this far above the target, m")
     return p.parse_args()
+
+
+def pursuit_config(args) -> PursuitConfig:
+    return PursuitConfig(camera=CameraModel(hfov_deg=args.hfov, tilt_deg=args.camera_tilt),
+                         target_span_m=args.target_size, standoff_m=args.standoff,
+                         min_range_m=args.min_range, height_offset_m=args.height_offset)
+
+
+def pilot_standoff(fc, tango, args, now=None) -> float | None:
+    """The pilot's standoff setting: the drone's own radio first, then tango fly."""
+    rc = fc.read_rc()
+    if rc is not None:
+        return standoff_from_rc(rc, args.standoff_min, args.standoff_max)
+    if tango is not None:
+        return tango.reading(time.time() if now is None else now).standoff_m
+    return None
 
 
 def observation(track: VisionTrack) -> TrackObservation:
@@ -67,8 +96,8 @@ def mode_inputs(fc, tango=None, *, has_track: bool, bench_autonomous: bool, now=
         sticks = tango.reading(time.time() if now is None else now)
         return ModeInputs(switch_autonomous=sticks.switch_autonomous,
                           radio_lq=100.0,  # not reported by tango fly; see on_drone/telemetry/tango_link.py
-                          stick_deflection=sticks.stick_deflection,
-                          has_track=has_track, fc_healthy=fc.healthy())
+                          stick_deflection=sticks.stick_deflection, throttle=sticks.throttle,
+                          has_track=has_track, fc_healthy=fc.healthy(), link_lost=not sticks.connected)
     return ModeInputs(switch_autonomous=bench_autonomous, radio_lq=100.0, stick_deflection=0.0,
                       has_track=has_track, fc_healthy=fc.healthy())
 
@@ -95,7 +124,7 @@ def main() -> None:
                                          if args.backend == "mavlink" else {}))
     fc.connect()
     modes = ModeManager()
-    pursuit = PursuitController()
+    pursuit = PursuitController(pursuit_config(args))
     vision = VisionTracker(source=int(args.source) if str(args.source).isdigit() else args.source)
     link = None
     if not args.no_telemetry:
@@ -110,6 +139,7 @@ def main() -> None:
     tango = None if args.no_tango_link else TangoLink()
     preferred_id: int | None = None
     last_mode, was_autonomous = None, False
+    last_tick, next_status = time.monotonic(), 0.0
     print(f"pursuer backend={args.backend} src={args.src_id} rate={args.rate}Hz sim={args.sim}")
     if link is not None:
         print(f"sending tracks and sticks to {host}:{port}")
@@ -125,6 +155,8 @@ def main() -> None:
                 print("no camera frames — pass --sim to drive the mock sticks from a locked target")
         while True:
             t0 = time.monotonic()
+            loop_dt = min(0.2, max(1e-3, t0 - last_tick))  # real time since the last tick, not the nominal rate
+            last_tick = t0
             target = simulated_track(t0) if args.sim else vision.pick_target([], preferred_id)
 
             if link is not None:
@@ -135,6 +167,7 @@ def main() -> None:
             obs = observation(target) if target is not None else None
             if tango is not None:
                 tango.poll()
+            pursuit.set_standoff(pilot_standoff(fc, tango, args))
             mode = modes.update(mode_inputs(fc, tango, has_track=obs is not None, bench_autonomous=fixed_switch))
             if (mode.value, modes.reason) != last_mode:
                 print(f"mode {mode.value} ({modes.reason}); FC {fc_mode(fc)}")
@@ -142,19 +175,23 @@ def main() -> None:
 
             cmd = StickCommand()
             if modes.companion_may_command():
-                cmd = pursuit.step(obs, dt)
+                cmd = pursuit.step(obs, loop_dt)
                 fc.send_sticks(cmd)
             else:
                 if was_autonomous:  # we just lost authority: stop pushing, then hand over if the pilot asked
                     fc.stop()
                     if modes.reason == "stick_breakout" and fc.hand_back():
                         print("stick breakout: handed the aircraft to the pilot")
-                pursuit.reset()
+                pursuit.observe(obs, loop_dt)  # keep range and bearing current for the pilot; nothing is sent
             was_autonomous = modes.companion_may_command()
+            if tango is not None and t0 >= next_status:
+                tango.send_status({"mode": mode.value, "reason": modes.reason, **pursuit.estimate()})
+                next_status = t0 + 1.0 / STATUS_HZ
 
             if link is not None:
                 link.send_visual(
-                    tracks=[track_payload(target)] if target is not None else [],
+                    tracks=[track_payload(target, range_m=estimate_range(obs, pursuit.cfg))]
+                    if target is not None else [],
                     mode=mode.value,
                     mode_reason=modes.reason,
                     sticks=sticks_payload(cmd),

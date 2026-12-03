@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 
-from on_drone.control.pursuit import PursuitController, TrackObservation
+from on_drone.control.pursuit import PursuitController, TrackObservation, estimate_range
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +53,14 @@ def sticks_for(pursuit: PursuitController, confirmed: dict | None, frame_w: int,
         "reason": "confirmed",
         "sticks": {"roll": round(cmd.roll, 4), "pitch": round(cmd.pitch, 4), "yaw": round(cmd.yaw, 4), "throttle": round(cmd.throttle, 4)},
         "bbox": [round(x1 / width, 4), round(y1 / height, 4), round((x2 - x1) / width, 4), round((y2 - y1) / height, 4)],
+        "estimate": pursuit.estimate(),
     }
+
+
+def _range(t, frame_w: int, frame_h: int, pursuit: PursuitController) -> float | None:
+    rng = estimate_range(TrackObservation(x1=t.x1, y1=t.y1, x2=t.x2, y2=t.y2, frame_w=frame_w, frame_h=frame_h),
+                         pursuit.cfg)
+    return None if rng is None else round(rng, 1)
 
 
 def _weights() -> str:
@@ -157,7 +164,8 @@ class Feed:
             result = model.track(frame, persist=True, conf=0.25, verbose=False, tracker="bytetrack.yaml")[0]
             _w, _h, tracks = _tracks_from_result(result)
             h, w = frame.shape[:2]
-            targets = [{"id": t.track_id, "conf": t.conf, "label": t.label, "box": [t.x1, t.y1, t.x2, t.y2], "range_m": None} for t in tracks]
+            targets = [{"id": t.track_id, "conf": t.conf, "label": t.label, "box": [t.x1, t.y1, t.x2, t.y2],
+                        "range_m": _range(t, w, h, pursuit)} for t in tracks]
             verifier.update(frame, targets)
             confirmed = pick_confirmed(targets)
             pursuit_state = sticks_for(pursuit, confirmed, w, h, dt)
