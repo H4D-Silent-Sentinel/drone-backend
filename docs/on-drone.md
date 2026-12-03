@@ -66,12 +66,45 @@ Rules:
 
 | Backend | Typical firmware | Mechanism |
 |---|---|---|
-| `mavlink` | ArduPilot, PX4 | `RC_CHANNELS_OVERRIDE` or offboard setpoints |
+| `mavlink` | ArduPilot | GUIDED-mode body-frame velocity setpoints; reads the radio and FC mode (`on_drone/fc_interface/mavlink.py`) |
 | `msp` | Betaflight, INAV | MSP RC / setpoint |
 | `crsf` | Any CRSF-capable FC | Inject CRSF channels on a free UART (careful with RX priority) |
 | `null` | none | Log commands for SITL / bench |
 
 Radio sticks must remain the highest priority input on the FC (receiver failsafe + mode channel). Companion injection is additive only while armed for autonomy.
+
+## Manual takeover (ArduPilot)
+
+The Tango 2 wins because of how the flight controller is set up, not because of code on the Jetson. The Jetson's code only makes sure it goes quiet when it should.
+
+Flight controller (Mission Planner), Tango 3-position switch on channel 5:
+
+| Parameter | Value | Why |
+|---|---|---|
+| `FLTMODE_CH` | 5 | Tango mode switch |
+| `FLTMODE1` | 5 (LOITER) | switch low: pilot flies, GPS holds position |
+| `FLTMODE4` | 2 (ALT_HOLD) | switch middle: pilot flies, no GPS needed |
+| `FLTMODE6` | 4 (GUIDED) | switch high: the Jetson flies |
+| `RC7_OPTION` | 31 | kill switch: motor emergency stop |
+| `SERIALx_PROTOCOL` | 23 | Crossfire receiver UART (`RSSI_TYPE = 3`) |
+| `SERIALy_PROTOCOL` | 2 | Jetson UART, MAVLink2 |
+| RC and GCS failsafes | RTL or LAND | lost Tango or lost Jetson |
+
+What happens:
+
+| Pilot does | Flight controller | Jetson (`on_drone`) |
+|---|---|---|
+| Mode switch high | GUIDED | flies: velocity setpoints at the loop rate |
+| Mode switch low or middle | LOITER / ALT_HOLD at once; ignores the Jetson | sees the mode, stops sending (`fc_not_guided`) |
+| Pushes roll, pitch or yaw ≥ 25% while in GUIDED | stays GUIDED until asked | stops, hovers, asks the FC for LOITER (`stick_breakout`); the pilot cycles the switch to give autonomy back |
+| Kill switch | motors stop | irrelevant |
+| Tango out of range | its RC failsafe (RTL/LAND) | sees the mode change or the lost radio, stops |
+
+The Jetson never arms the aircraft and never switches it into GUIDED. Its setpoints are body-frame velocities: pitch = forward, roll = right, throttle = climb (signed), yaw = turn rate; limits in `MavlinkConfig` (5 m/s, 2 m/s climb, 60°/s by default).
+
+Run it: `python -m on_drone.main --backend mavlink --device /dev/ttyTHS1 --baud 921600` on the Jetson (use the UART and baud you wired), or `--device tcp:127.0.0.1:5762` against ArduPilot's simulator.
+
+Practise without hardware: `scripts/sitl/takeover_test.py` runs ArduPilot's simulator with a simulated Tango, takes off, starts the chaser, and checks each row above, the kill switch included.
 
 ## Vision path
 

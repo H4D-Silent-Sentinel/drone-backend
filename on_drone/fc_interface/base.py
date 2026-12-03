@@ -48,6 +48,22 @@ class FlightController(ABC):
     def healthy(self) -> bool:
         ...
 
+    # Optional: backends that can see the radio and the FC's mode override these.
+    def read_rc(self):
+        """The pilot's radio channels as the FC receives them (RcChannels), or None if unknown."""
+        return None
+
+    def in_guided(self) -> bool | None:
+        """Whether the FC is in its companion-controlled mode; None if this backend can't tell."""
+        return None
+
+    def stop(self) -> None:
+        """Command a hover / neutral sticks, if this backend is allowed to command at all."""
+
+    def hand_back(self) -> bool:
+        """Hand the aircraft to the pilot's mode. Returns True if a mode change was requested."""
+        return False
+
 
 class NullFlightController(FlightController):
     """Bench backend: stores the last command, sends nothing."""
@@ -66,33 +82,6 @@ class NullFlightController(FlightController):
 
     def send_sticks(self, cmd: StickCommand) -> None:
         self.last = cmd.clamped()
-
-    def healthy(self) -> bool:
-        return self._ok
-
-
-class MavlinkFlightController(FlightController):
-    """Placeholder for ArduPilot / PX4 RC override."""
-
-    name = "mavlink"
-
-    def __init__(self, device: str = "/dev/ttyACM0", baud: int = 115200) -> None:
-        self.device = device
-        self.baud = baud
-        self._ok = False
-
-    def connect(self) -> None:
-        # Wire pymavlink here when the FC is assigned.
-        self._ok = True
-
-    def close(self) -> None:
-        self._ok = False
-
-    def send_sticks(self, cmd: StickCommand) -> None:
-        if not self._ok:
-            raise RuntimeError("mavlink backend not connected")
-        _ = cmd.clamped()
-        # TODO: RC_CHANNELS_OVERRIDE or offboard setpoints
 
     def healthy(self) -> bool:
         return self._ok
@@ -151,6 +140,8 @@ class CrsfFlightController(FlightController):
 
 
 def create_backend(name: str, **kwargs) -> FlightController:
+    from on_drone.fc_interface.mavlink import MavlinkFlightController  # ArduPilot; see that module
+
     backends = {
         "null": NullFlightController,
         "mavlink": MavlinkFlightController,

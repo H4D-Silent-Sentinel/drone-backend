@@ -26,6 +26,9 @@ class ModeInputs:
     stick_deflection: float = 0.0  # max |axis| on roll/pitch/yaw/throttle, 0–1
     has_track: bool = False
     fc_healthy: bool = True
+    # The FC's own mode: True = GUIDED (the pilot put it there with the Tango switch),
+    # False = any other mode, None = this backend can't tell (null bench backend).
+    fc_guided: bool | None = None
 
 
 @dataclass
@@ -49,6 +52,8 @@ class ModeManager:
 
         if not inputs.fc_healthy:
             return self._set(FlightMode.MANUAL, "fc_unhealthy")
+        if inputs.fc_guided is False:  # the pilot (or a failsafe) has the aircraft
+            return self._set(FlightMode.MANUAL, "fc_not_guided")
         if inputs.radio_lq < cfg.min_lq:
             return self._set(FlightMode.MANUAL, "radio_lq_low")
         if inputs.stick_deflection >= cfg.stick_breakout:

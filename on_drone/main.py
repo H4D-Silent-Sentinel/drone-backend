@@ -7,7 +7,8 @@ import time
 
 from on_drone.control.pursuit import PursuitController, TrackObservation
 from on_drone.fc_interface.base import StickCommand, create_backend
-from on_drone.modes.manager import ModeInputs, ModeManager
+from on_drone.modes.manager import FlightMode, ModeInputs, ModeManager
+from on_drone.modes.rc import to_mode_inputs
 from on_drone.sim_track import simulated_track
 from on_drone.telemetry.roaree_link import RoareeEndpoints, RoareeLink, sticks_payload, track_payload
 from on_drone.telemetry.tango_link import TangoLink
@@ -22,6 +23,9 @@ def parse_operator(text: str) -> tuple[str, int]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Pursuer on-drone loop")
     p.add_argument("--backend", default="null", choices=["null", "mavlink", "msp", "crsf"])
+    p.add_argument("--device", default="/dev/ttyACM0",
+                   help="FC connection: serial port, or tcp:127.0.0.1:5762 for the ArduPilot simulator")
+    p.add_argument("--baud", type=int, default=115200, help="FC serial baud rate")
     p.add_argument("--source", default="app", help="app uses the standalone camera; a number opens that camera")
     p.add_argument("--src-id", default="chaser-1", help="ROAREE visual src id")
     p.add_argument("--rate", type=float, default=30.0, help="control loop Hz")
@@ -42,6 +46,38 @@ def observation(track: VisionTrack) -> TrackObservation:
     )
 
 
+def mode_inputs(fc, tango=None, *, has_track: bool, bench_autonomous: bool, now=None) -> ModeInputs:
+    """What the ModeManager decides on, each tick. First source that applies wins:
+
+    1. Real FC (mavlink) with radio: the Tango's channels as the drone's own Crossfire
+       receiver hears them, plus the FC's flight mode. This is the path that flies.
+    2. Real FC without radio data: lost radio, so no autonomy. A laptop link never
+       stands in for the drone's own receiver.
+    3. No FC radio (null backend, bench): tango fly's override link (TangoLink, UDP 47014).
+    4. Bench with --no-tango-link: the --autonomous flag as a fixed switch.
+    """
+    guided = fc.in_guided()
+    rc = fc.read_rc()
+    if rc is not None:
+        return to_mode_inputs(rc, has_track=has_track, fc_healthy=fc.healthy(), fc_guided=guided)
+    if guided is not None:
+        return ModeInputs(switch_autonomous=False, radio_lq=0.0, has_track=has_track,
+                          fc_healthy=fc.healthy(), fc_guided=guided)
+    if tango is not None:
+        sticks = tango.reading(time.time() if now is None else now)
+        return ModeInputs(switch_autonomous=sticks.switch_autonomous,
+                          radio_lq=100.0,  # not reported by tango fly; see on_drone/telemetry/tango_link.py
+                          stick_deflection=sticks.stick_deflection,
+                          has_track=has_track, fc_healthy=fc.healthy())
+    return ModeInputs(switch_autonomous=bench_autonomous, radio_lq=100.0, stick_deflection=0.0,
+                      has_track=has_track, fc_healthy=fc.healthy())
+
+
+def fc_mode(fc) -> str:
+    mode = getattr(fc, "flight_mode", lambda: None)()
+    return mode or "n/a"
+
+
 def main() -> None:
     args = parse_args()
     if not args.sim:
@@ -55,7 +91,8 @@ def main() -> None:
             print("stopping")
         return
     host, port = parse_operator(args.operator)
-    fc = create_backend(args.backend)
+    fc = create_backend(args.backend, **({"device": args.device, "baud": args.baud}
+                                         if args.backend == "mavlink" else {}))
     fc.connect()
     modes = ModeManager()
     pursuit = PursuitController()
@@ -72,6 +109,7 @@ def main() -> None:
     fixed_switch = args.autonomous or args.sim  # only used with --no-tango-link
     tango = None if args.no_tango_link else TangoLink()
     preferred_id: int | None = None
+    last_mode, was_autonomous = None, False
     print(f"pursuer backend={args.backend} src={args.src_id} rate={args.rate}Hz sim={args.sim}")
     if link is not None:
         print(f"sending tracks and sticks to {host}:{port}")
@@ -97,26 +135,22 @@ def main() -> None:
             obs = observation(target) if target is not None else None
             if tango is not None:
                 tango.poll()
-                sticks = tango.reading(time.time())
-                switch_autonomous, stick_deflection = sticks.switch_autonomous, sticks.stick_deflection
-            else:
-                switch_autonomous, stick_deflection = fixed_switch, 0.0
-            mode = modes.update(
-                ModeInputs(
-                    switch_autonomous=switch_autonomous,
-                    radio_lq=100.0,  # not reported by tango fly; see on_drone/telemetry/tango_link.py
-                    stick_deflection=stick_deflection,
-                    has_track=obs is not None,
-                    fc_healthy=fc.healthy(),
-                )
-            )
+            mode = modes.update(mode_inputs(fc, tango, has_track=obs is not None, bench_autonomous=fixed_switch))
+            if (mode.value, modes.reason) != last_mode:
+                print(f"mode {mode.value} ({modes.reason}); FC {fc_mode(fc)}")
+                last_mode = (mode.value, modes.reason)
 
             cmd = StickCommand()
             if modes.companion_may_command():
                 cmd = pursuit.step(obs, dt)
                 fc.send_sticks(cmd)
             else:
+                if was_autonomous:  # we just lost authority: stop pushing, then hand over if the pilot asked
+                    fc.stop()
+                    if modes.reason == "stick_breakout" and fc.hand_back():
+                        print("stick breakout: handed the aircraft to the pilot")
                 pursuit.reset()
+            was_autonomous = modes.companion_may_command()
 
             if link is not None:
                 link.send_visual(

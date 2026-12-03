@@ -49,6 +49,7 @@ def to_mode_inputs(
     has_track: bool,
     fc_healthy: bool = True,
     threshold_us: int = 1700,
+    fc_guided: bool | None = None,
 ) -> ModeInputs:
     """Build ModeInputs for ModeManager.update."""
     return ModeInputs(
@@ -57,4 +58,5 @@ def to_mode_inputs(
         stick_deflection=stick_deflection(rc),
         has_track=has_track,
         fc_healthy=fc_healthy,
+        fc_guided=fc_guided,
     )
