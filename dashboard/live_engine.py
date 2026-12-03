@@ -55,6 +55,8 @@ PHONE_SOURCE = "phone"  # a phone streaming video + GPS + heading over Wi-Fi: it
 VIDEO_EXT = {".webm", ".mp4", ".mov", ".mkv", ".avi", ".m4v", ".ogv"}
 DEVICE = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 TEAL, ORANGE, WHITE = (197, 224, 63), (61, 107, 255), (240, 240, 240)
+TRACK_COLORS = [(235, 170, 60), (90, 220, 120), (230, 110, 220), (60, 200, 240), (240, 240, 120), (150, 130, 255)]  # BGR, one per tracked drone
+TRACK_FORGET = 60  # frames: drop a drone's trail after this long unseen
 GROUPS = {"dut": "Tracking test (DUT)", "negatives": "No-drone test (birds/kites)", "": "Demo clips"}
 CLIP_NOTES = {
     "army_173rd_counter_uav.webm": "U.S. Army counter-UAV training",
@@ -407,6 +409,7 @@ class Engine(threading.Thread):
         self.ever_locked = False
         self.last_seen = None
         self.trail = collections.deque(maxlen=60)
+        self.tracks = {}  # tracker ID -> {'trail': deque of (x, y) 0-1, 'seen': frame number}
         self.cam = CameraMotion()
         self.cam_shift = 0.0
         self.conf_hist = collections.deque(maxlen=150)
@@ -491,6 +494,7 @@ class Engine(threading.Thread):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)  # loop the clip
                 model.predictor = None
                 self.trail.clear()
+                self.tracks.clear()
                 self.cam.reset()
                 if self.verifier:
                     self.verifier.reset()
@@ -517,6 +521,10 @@ class Engine(threading.Thread):
             if cam_m is not None and self.trail:
                 moved = move_points(cam_m, [(px * w, py * h) for px, py in self.trail])
                 self.trail = collections.deque(((x / w, y / h) for x, y in moved), maxlen=60)
+            if cam_m is not None:
+                for t in self.tracks.values():
+                    moved = move_points(cam_m, [(px * w, py * h) for px, py in t['trail']])
+                    t['trail'] = collections.deque(((x / w, y / h) for x, y in moved), maxlen=60)
             dets = []
             for b in r.boxes:
                 x1, y1, x2, y2 = [int(v) for v in b.xyxy[0].tolist()]
@@ -537,6 +545,15 @@ class Engine(threading.Thread):
 
             self.frames += 1
             now = time.time()
+            # every tracked drone keeps its own trail, not just the primary one
+            for d in dets:
+                if d['id'] is None or d.get('verification', {}).get('status') == 'rejected':
+                    continue
+                t = self.tracks.setdefault(d['id'], {'trail': collections.deque(maxlen=60), 'seen': 0})
+                bx1, by1, bx2, by2 = d['box']
+                t['trail'].append(((bx1 + bx2) / 2 / w, (by1 + by2) / 2 / h))
+                t['seen'] = self.frames
+            self.tracks = {k: t for k, t in self.tracks.items() if self.frames - t['seen'] <= TRACK_FORGET}
             if primary:
                 if verify and primary['id'] != self.primary_id:
                     self.trail.clear()
@@ -563,13 +580,20 @@ class Engine(threading.Thread):
             cue = link.get("cue")
 
             out = frame.copy()
+            for tid, t in self.tracks.items():
+                if primary and tid == primary['id']:
+                    continue  # the primary drone keeps the orange trail below
+                tp = [(int(px * w), int(py * h)) for px, py in t['trail']]
+                tc = TRACK_COLORS[tid % len(TRACK_COLORS)]
+                for i in range(1, len(tp)):
+                    cv2.line(out, tp[i - 1], tp[i], tc, max(1, int(2 * i / len(tp))), cv2.LINE_AA)
             pts = [(int(px * w), int(py * h)) for px, py in self.trail]
             for i in range(1, len(pts)):
                 cv2.line(out, pts[i - 1], pts[i], ORANGE, max(1, int(3 * i / len(pts))), cv2.LINE_AA)
             for d in dets:
                 x1, y1, x2, y2 = d["box"]
                 main = d is primary
-                col = TEAL if main else WHITE
+                col = TEAL if main else (TRACK_COLORS[d['id'] % len(TRACK_COLORS)] if d['id'] is not None else WHITE)
                 verdict = d.get('verification', {})
                 rejected = verdict.get('status') == 'rejected'
                 if verify:
@@ -616,6 +640,7 @@ class Engine(threading.Thread):
                     "candidate": candidate, "verification": verification,
                     "trail": [[round(x, 4), round(y, 4)] for x, y in self.trail],
                     "camera_shift_px": round(self.cam_shift, 1),
+                    "tracked": [{"id": tid, "trail_len": len(t["trail"]), "lost_frames": self.frames - t["seen"]} for tid, t in sorted(self.tracks.items())],
                     "conf_hist": list(self.conf_hist), "frame_size": [w, h], "link": link,
                 }
             if not live:  # play files at real speed

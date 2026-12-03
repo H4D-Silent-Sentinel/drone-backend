@@ -100,7 +100,7 @@ async function liveTick() {
       $('lvId').textContent = p && p.id != null ? p.id : '—';
       $('lvFps').textContent = s.fps.toFixed(0);
       $('lvLocked').textContent = s.locked_pct.toFixed(1) + '%'; $('lvCur').textContent = s.current_lock_s.toFixed(1) + ' s';
-      $('lvLong').textContent = s.longest_lock_s.toFixed(1) + ' s'; $('lvReacq').textContent = s.reacquisitions; $('lvN').textContent = enabled ? s.targets.filter(t => t.verification?.status === 'confirmed').length : s.targets.length;
+      $('lvLong').textContent = s.longest_lock_s.toFixed(1) + ' s'; $('lvReacq').textContent = s.reacquisitions; $('lvN').textContent = enabled ? s.targets.filter(t => t.verification?.status === 'confirmed').length : `${s.targets.length}${s.tracked ? ' (' + s.tracked.length + ' tracked)' : ''}`;
       $('lvLockedLabel').textContent = enabled ? 'Time with confirmed lock' : 'Time with a box'; $('lvNLabel').textContent = enabled ? 'Confirmed targets in view' : 'Boxes in view';
       let c = $('lvSpark'), dpr = lvCanvas(c), g = c.getContext('2d'), W = c.width, H = c.height, h = s.conf_hist; g.clearRect(0, 0, W, H);
       g.strokeStyle = '#2e3338'; g.lineWidth = 1; [0.25, 0.5, 0.75].forEach(y => {g.beginPath(); g.moveTo(0, H * y); g.lineTo(W, H * y); g.stroke()});
