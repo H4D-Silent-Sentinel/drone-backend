@@ -39,6 +39,10 @@ class TangoSticks:
     throttle: float | None = None  # 0..1
     standoff_m: float | None = None
     seq: int | None = None
+    assist: bool = False  # mode switch high and assist switch on
+    roll: float = 0.0  # pilot's sticks, -1..1 (pitch > 0 = forward)
+    pitch: float = 0.0
+    yaw: float = 0.0
 
 
 class TangoLink:
@@ -87,6 +91,10 @@ class TangoLink:
                 throttle=None if throttle is None else max(0.0, min(1.0, float(throttle))),
                 standoff_m=None if standoff is None else float(standoff),
                 seq=seq,
+                assist=bool(m.get("assist", False)),
+                roll=max(-1.0, min(1.0, float(m.get("roll", 0.0)))),
+                pitch=max(-1.0, min(1.0, float(m.get("pitch", 0.0)))),
+                yaw=max(-1.0, min(1.0, float(m.get("yaw", 0.0)))),
             )
             if addr is not None:
                 self.sender = addr

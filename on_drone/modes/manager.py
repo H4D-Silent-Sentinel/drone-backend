@@ -13,6 +13,15 @@ Takeover rules (the pilot always wins):
     (hand_back puts it in LOITER; flipping back to GUIDED is the pilot's act).
     A stick correction is never followed by a surprise re-engage;
   * on the bench path, losing tango fly latches the same way.
+
+Yaw assist (ASSIST): with the mode switch at autonomous (GUIDED) and the assist
+switch on, the pilot flies forward, sideways and climb through the companion
+while it keeps the camera turned onto the target. Roll, pitch and throttle are
+the pilot's in this mode, so they are not breakouts; the pilot takes yaw back on
+that axis alone by pushing the yaw stick (see on_drone/control/assist.py). No
+track is needed. Turning assist off hands the aircraft back like a breakout
+("assist_off"): reaching full autonomy from assist takes a switch cycle, while
+handing more control to the pilot is always immediate.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from time import monotonic
 class FlightMode(str, Enum):
     MANUAL = "manual"
     AUTONOMOUS = "autonomous"
+    ASSIST = "assist"  # pilot flies, companion holds yaw on the target
 
 
 @dataclass
@@ -41,6 +51,7 @@ class ModeInputs:
     fc_guided: bool | None = None
     throttle: float | None = None  # pilot's throttle stick 0 (idle) .. 1 (full), None if unknown
     link_lost: bool = False  # bench path: tango fly not heard (unplugged, stale, or never started)
+    assist: bool = False  # the pilot's assist switch is on
 
 
 @dataclass
@@ -75,6 +86,13 @@ class ModeManager:
         if inputs.link_lost:
             self._latched = True  # when it comes back, the pilot re-arms with the switch
             return self._manual("tango_link_lost")
+        if inputs.assist and inputs.switch_autonomous:
+            self._lost_track_since = None
+            self._engaged_throttle = None
+            return self._set(FlightMode.ASSIST, "assist")
+        if self.mode is FlightMode.ASSIST:  # assist switched off (or mode switch dropped): pilot's aircraft
+            self._latched = inputs.switch_autonomous
+            return self._manual("assist_off" if inputs.switch_autonomous else "switch_manual")
         if self._breakout(inputs):
             self._latched = True
             return self._manual("stick_breakout")
@@ -105,7 +123,7 @@ class ModeManager:
         return abs(inputs.throttle - self._engaged_throttle) * 2.0
 
     def companion_may_command(self) -> bool:
-        return self.mode is FlightMode.AUTONOMOUS
+        return self.mode in (FlightMode.AUTONOMOUS, FlightMode.ASSIST)
 
     def _breakout(self, inputs: ModeInputs) -> bool:
         limit = self.config.stick_breakout

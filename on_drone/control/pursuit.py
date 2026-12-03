@@ -182,6 +182,7 @@ class PursuitController:
         self.last_yaw_dps = 0.0
         self.last_fwd_mps = 0.0
         self.target_rate_dps = 0.0  # the target's angular rate around us
+        self.yaw_by: str | None = None  # in yaw assist: "assist" or "pilot"
 
     @property
     def standoff_m(self) -> float:
@@ -219,6 +220,7 @@ class PursuitController:
             "elevation_deg": None if self.elevation.x is None else round(self.elevation.x, 1),
             "standoff_m": round(self.cfg.standoff_m, 1),
             "coasting": self.lost_s > 0.0 and self.bearing.x is not None,
+            "yaw_by": self.yaw_by,
         }
 
     def step(self, track: TrackObservation | None, dt: float) -> StickCommand:

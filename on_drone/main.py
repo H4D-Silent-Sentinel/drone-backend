@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import time
 
+from on_drone.control.assist import PilotSticks, assist_command
 from on_drone.control.pursuit import CameraModel, PursuitConfig, PursuitController, TrackObservation, estimate_range
 from on_drone.fc_interface.base import StickCommand, create_backend
 from on_drone.modes.manager import FlightMode, ModeInputs, ModeManager
-from on_drone.modes.rc import standoff_from_rc, to_mode_inputs
+from on_drone.modes.rc import pilot_sticks, standoff_from_rc, to_mode_inputs
 from on_drone.sim_track import simulated_track
 from on_drone.telemetry.roaree_link import RoareeEndpoints, RoareeLink, sticks_payload, track_payload
 from on_drone.telemetry.tango_link import TangoLink
@@ -94,12 +95,25 @@ def mode_inputs(fc, tango=None, *, has_track: bool, bench_autonomous: bool, now=
                           fc_healthy=fc.healthy(), fc_guided=guided)
     if tango is not None:
         sticks = tango.reading(time.time() if now is None else now)
-        return ModeInputs(switch_autonomous=sticks.switch_autonomous,
+        return ModeInputs(switch_autonomous=sticks.switch_autonomous or sticks.assist, assist=sticks.assist,
                           radio_lq=100.0,  # not reported by tango fly; see on_drone/telemetry/tango_link.py
                           stick_deflection=sticks.stick_deflection, throttle=sticks.throttle,
                           has_track=has_track, fc_healthy=fc.healthy(), link_lost=not sticks.connected)
     return ModeInputs(switch_autonomous=bench_autonomous, radio_lq=100.0, stick_deflection=0.0,
                       has_track=has_track, fc_healthy=fc.healthy())
+
+
+def pilot_input(fc, tango=None, now=None) -> PilotSticks | None:
+    """The pilot's sticks for yaw assist: the drone's own radio first, then tango fly on the bench."""
+    rc = fc.read_rc()
+    if rc is not None:
+        return pilot_sticks(rc, getattr(getattr(fc, "cfg", None), "pitch_forward_low", True))
+    if tango is not None:
+        r = tango.reading(time.time() if now is None else now)
+        if r.connected:
+            return PilotSticks(roll=r.roll, pitch=r.pitch, yaw=r.yaw,
+                               throttle=0.5 if r.throttle is None else r.throttle)
+    return None
 
 
 def fc_mode(fc) -> str:
@@ -174,14 +188,20 @@ def main() -> None:
                 last_mode = (mode.value, modes.reason)
 
             cmd = StickCommand()
-            if modes.companion_may_command():
+            if mode is FlightMode.ASSIST:
+                pilot = pilot_input(fc, tango)
+                cmd = assist_command(pilot, pursuit, obs, loop_dt) if pilot else StickCommand()
+                fc.send_sticks(cmd)
+            elif modes.companion_may_command():
+                pursuit.yaw_by = None
                 cmd = pursuit.step(obs, loop_dt)
                 fc.send_sticks(cmd)
             else:
                 if was_autonomous:  # we just lost authority: stop pushing, then hand over if the pilot asked
                     fc.stop()
-                    if modes.reason == "stick_breakout" and fc.hand_back():
-                        print("stick breakout: handed the aircraft to the pilot")
+                    if modes.reason in ("stick_breakout", "assist_off") and fc.hand_back():
+                        print(f"{modes.reason.replace('_', ' ')}: handed the aircraft to the pilot")
+                pursuit.yaw_by = None
                 pursuit.observe(obs, loop_dt)  # keep range and bearing current for the pilot; nothing is sent
             was_autonomous = modes.companion_may_command()
             if tango is not None and t0 >= next_status:

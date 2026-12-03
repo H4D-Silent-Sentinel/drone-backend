@@ -43,11 +43,13 @@ class MavlinkConfig:
     max_climb_mps: float = 2.0  # |throttle| = 1 -> this climb or sink rate
     max_yaw_rate_dps: float = 60.0  # |yaw| = 1 -> this turn rate
     hand_back_mode: str = "LOITER"  # where hand_back() puts the FC: the pilot flies, GPS holds position
-    # add "standoff": <channel> to read the pilot's follow-distance knob from the radio
+    # add "standoff": <channel> to read the pilot's follow-distance knob from the radio,
+    # and "assist": <channel> for the 2-position yaw-assist switch
     rc_map: dict = field(default_factory=lambda: {"roll": 1, "pitch": 2, "throttle": 3, "yaw": 4, "mode": 5})
     heartbeat_timeout_s: float = 2.0
     rc_timeout_s: float = 1.0
-    rc_rate_hz: float = 20.0
+    rc_rate_hz: float = 50.0  # yaw assist flies the pilot's sticks through this stream
+    pitch_forward_low: bool = True  # ArduPilot: pitch stick forward lowers the PWM
 
 
 def _clip(v: float, lo: float = -1.0, hi: float = 1.0) -> float:
@@ -188,9 +190,10 @@ class MavlinkFlightController(FlightController):
         rssi = rc["rssi"]
         lq = 100.0 if rssi in (None, 255) else rssi * 100.0 / 254.0  # 255 = FC doesn't know
         standoff = c.get(m["standoff"]) if m.get("standoff") else None
+        assist = c.get(m["assist"]) if m.get("assist") else None
         return RcChannels(roll=c[m["roll"]], pitch=c[m["pitch"]], yaw=c[m["yaw"]],
                           throttle=c[m["throttle"]], mode_switch=c[m["mode"]], lq=lq,
-                          standoff=standoff or None)
+                          standoff=standoff or None, assist=assist or None)
 
     # -- commands -----------------------------------------------------------------------
     def send_sticks(self, cmd: StickCommand) -> None:
