@@ -79,3 +79,28 @@ def test_without_vlm_needs_steady_confident_frames():
     gull = TargetLock(require_verified=False)
     confs = [0.35, 0.55, 0.7, 0.6, 0.72, 0.4, 0.66, 0.68, 0.7, 0.67, 0.5]  # spiky, like the close-seagull track
     assert all(gull.update([det(4, "unverified", conf=c)], i * 0.03) is None for i, c in enumerate(confs))
+
+
+def test_new_id_where_the_drone_should_be_keeps_the_lock():
+    from on_drone.target_lock import TargetLock
+    t = [0.0]
+    lock = TargetLock(clock=lambda: t[0])
+    box = lambda x, tid, conf=0.8, st="confirmed": {"id": tid, "conf": conf, "label": "drone",  # noqa: E731
+                                                    "box": [x, 300, x + 12, 312], "verification": {"status": st}}
+    assert lock.update([box(600, 3)], t[0]) is not None and lock.locked_id == 3
+    lock.predict = lambda: (612.0, 306.0, 50.0, 12.0)
+    t[0] = 0.4
+    got = lock.update([box(605, 9, st="pending")], t[0])  # YOLO renumbered it
+    assert got is not None and lock.locked_id == 9 and lock.handovers == 1
+
+
+def test_handover_ignores_a_box_far_from_the_prediction_or_the_wrong_size():
+    from on_drone.target_lock import TargetLock
+    t = [0.0]
+    lock = TargetLock(clock=lambda: t[0])
+    lock.update([{"id": 3, "conf": 0.8, "box": [600, 300, 612, 312], "verification": {"status": "confirmed"}}], 0.0)
+    lock.predict = lambda: (606.0, 306.0, 50.0, 12.0)
+    t[0] = 0.4
+    far = {"id": 9, "conf": 0.8, "box": [900, 300, 912, 312], "verification": {"status": "pending"}}
+    big = {"id": 10, "conf": 0.8, "box": [590, 290, 650, 350], "verification": {"status": "pending"}}
+    assert lock.update([far, big], t[0]) is None and lock.locked_id == 3

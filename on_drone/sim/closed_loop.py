@@ -90,6 +90,10 @@ class Scenario:
     lost_alt_m: float | None = None  # climb to this when the base loses the drone (FlightLoop.lost_alt_m)
     corner_search: bool = False  # go to the corner it was heading into and look, not straight on
     gimbal: bool = False  # camera on a pitch-stabilised mount
+    vision_only: bool = False  # after the first camera lock, no ROAREE cues: the camera alone
+    handover: bool = False  # keep the lock through YOLO ID changes (FlightLoop.predict_box)
+    crop: bool = False  # full-resolution crop pass around the predicted target
+    visual_last_known: bool = True  # the camera's own fixes as last known position
     wall_margin_m: float = 4.0
 
 
@@ -138,12 +142,16 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
     yolo, vlm = YoloSim(rng), VlmSim(rng, false_reject=sc.false_reject)
     lock = TargetLock(clock=lambda: clock[0])
     lock.recheck = vlm.recheck
+    if sc.handover:
+        lock.predict = lambda: loop.predict_box(cam.width, cam.height)
     if sc.real_cues and sc.city != "grid":
         from on_drone.sim.city import SensorCueFeed
         feed = SensorCueFeed(rng, enabled=sc.cues, world=w, buildings=city)
     else:
         feed = CueFeed(rng, enabled=sc.cues)
     loop.lost_alt_m = sc.lost_alt_m
+    loop.vision_only = sc.vision_only
+    loop.visual_last_known = sc.visual_last_known
     loop.corner_search = sc.corner_search
 
     ticks = int(seconds * RATE)
@@ -171,10 +179,13 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
         visible = tp is not None and not occluded and tp[1] >= 2
         if k % int(RATE / FPS) == 0:
             dets = []
+            window = loop.predict_box(cam.width, cam.height) if sc.crop else None
             for name, mover, size, conf in (("target", target, 0.35, 0.85), ("bird", bird, 0.3, 0.45)):
                 p = cam.project(fc, mover.pos, size)
                 if p is not None and not blocked(fc.pos, mover.pos, city):
-                    d = yolo.detect(name, p, t, conf)
+                    inside = window is not None and math.hypot((p[0][0] + p[0][2]) / 2 - window[0],
+                                                               (p[0][1] + p[0][3]) / 2 - window[1]) <= 320
+                    d = yolo.detect(name, p, t, conf, crop=inside)
                     if d:
                         dets.append(d)
             vlm.update(dets, t)
@@ -231,6 +242,7 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
         "range m": statistics.median(ranges) if ranges else None, "wall hits": hits,
         "learned size m": loop.pursuit.learned_span_m,
         "cue gaps": getattr(feed, "gaps", 0) / max(1, getattr(feed, "scans", 1)),
+        "handovers": lock.handovers,
     }
 
 

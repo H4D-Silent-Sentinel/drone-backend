@@ -27,11 +27,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import collections
 import dataclasses
 import math
 
 from on_drone.control.assist import PilotSticks, assist_command
-from on_drone.control.pursuit import PursuitController, TrackObservation, estimate_range, from_cue, measure
+from on_drone.control.pursuit import PursuitController, TrackObservation, estimate_range, from_cue, measure, project
 from on_drone.cues import Cue, CueBook
 from on_drone.fc_interface.base import StickCommand
 from on_drone.geo import DroneState, move, offset_m, relative, wrap180
@@ -226,7 +227,18 @@ class FlightLoop:
         self.cue_settle_s = 5.0
         self._cue_seen: dict[int, tuple[float, float, float]] = {}
         self._last_good_cue: Cue | None = None
+        self.vision_only = False  # after the first camera lock, fly on the camera alone (ROAREE cues only hand off)
+        self.visual_last_known = True  # the camera's own fixes count as last known position when it loses sight
+        self.handoff_span_px = 8.0  # vision-only: cues guide until the box is this big (0.35 m drone: ~35 m)
+        self.handoff_s = 1.0  # ... for this long
+        self._solid_since: float | None = None
+        self._seen_visual = False
+        self._poses: collections.deque = collections.deque(maxlen=60)  # (t, pose): the pose a frame was taken at
+        self._vis = None  # last camera fix: t, az, el, range, span, and the target's world position/velocity
+        self._fixes: collections.deque = collections.deque(maxlen=40)  # (t, e, n, up) world fixes from the camera
         self.corner_search = False  # when the base loses the drone, go to the corner it was heading into and look
+        self.lost_grace_s = 2.0
+        self._searching = False
         self.lost_alt_m: float | None = None  # and climb to this for a wider view (None: stay)
         self._corner = None
         self._lk_range: float | None = None
@@ -241,13 +253,25 @@ class FlightLoop:
             self._frame = _Frame(obs, target, self.clock() if t is None else t, self._seq)
 
     def cue_match(self, target: dict, frame_w: float, frame_h: float) -> bool:
-        """Whether a fresh ROAREE cue puts a drone where this detection is (for TargetLock)."""
+        """Whether a fresh ROAREE cue puts a drone where this detection is (for TargetLock). Flying
+        vision-only, the camera's own last fix plays the cue's part: a detection where the lost drone
+        should be by now (its last position, moved on, with an uncertainty that grows with time)."""
         pose, now = self.pose, self.clock()
         if pose is None or now - pose.t > 1.0:
             return False
         x1, y1, x2, y2 = target["box"]
         m = measure(TrackObservation(x1, y1, x2, y2, frame_w, frame_h), self.pursuit.cfg, pose)
-        return self._matching_cue(m, pose, now) is not None
+        if self.cues_on:
+            return self._matching_cue(m, pose, now) is not None
+        own = self._own_cue(now)
+        return own is not None and self._matching_cue(m, pose, now, [own]) is not None
+
+    def _own_cue(self, now: float) -> Cue | None:
+        """The camera's last fix as a cue, its uncertainty grown by how far the drone may have flown."""
+        good = self._last_good_cue
+        if good is None or good.track_id != -1 or now - good.rx_t > self.last_known_s:
+            return None
+        return dataclasses.replace(good, sigma_m=good.sigma_m + 4.0 * (now - good.rx_t))
 
     # -- cues -------------------------------------------------------------------------------
     def _relative(self, cue: Cue, pose: DroneState, now: float):
@@ -266,9 +290,9 @@ class FlightLoop:
         here = (*offset_m(o[0], o[1], pose.lat, pose.lon), pose.alt_m + self.alt_offset_m)
         return line_blocked(here, (*offset_m(o[0], o[1], lat, lon), alt), lim.obstacles)
 
-    def _matching_cue(self, m, pose: DroneState, now: float) -> Cue | None:
+    def _matching_cue(self, m, pose: DroneState, now: float, cues=None) -> Cue | None:
         best, best_err = None, None
-        for cue in self.cues.fresh(now):
+        for cue in (self.cues.fresh(now) if cues is None else cues):
             rel = self._relative(cue, pose, now)
             gate = min(max(3.0 * rel.sigma_deg, 4.0), 15.0)
             db, de = abs(wrap180(m.bearing_deg - rel.bearing_deg)), abs(m.elevation_deg - rel.elevation_deg)
@@ -282,6 +306,84 @@ class FlightLoop:
                 if best_err is None or err < best_err:
                     best, best_err = cue, err
         return best
+
+    @property
+    def cues_on(self) -> bool:
+        """ROAREE cues steer the chaser unless it flies vision-only and the camera has had the target."""
+        return not (self.vision_only and self._seen_visual)
+
+    def _pose_at(self, t: float) -> DroneState | None:
+        """The pose closest in time to t (a frame's capture time), if within 0.3 s."""
+        best = min(self._poses, key=lambda tp: abs(tp[0] - t), default=None)
+        return best[1] if best is not None and abs(best[0] - t) <= 0.3 else None
+
+    def _camera_fix(self, obs: TrackObservation, vm, pose: DroneState, t: float) -> None:
+        """Remember where the camera saw the target: the direction (for predicting where it will be in
+        the next frames as we turn and pitch) and, when its size gives a range, its position on the
+        map and its velocity. That position becomes the last known one if it disappears."""
+        az = (pose.heading_deg + vm.bearing_deg) % 360.0
+        self._vis = {"t": t, "az": az, "el": vm.elevation_deg, "range": vm.range_m, "span": obs.span_px,
+                     "w": obs.frame_w, "h": obs.frame_h}
+        if vm.range_m is None or not self.limits.obstacle_origin and self.home is None:
+            return
+        o = self.limits.obstacle_origin or self.home
+        here = offset_m(o[0], o[1], pose.lat, pose.lon)
+        horiz = vm.range_m * math.cos(math.radians(vm.elevation_deg))
+        e = here[0] + horiz * math.sin(math.radians(az))
+        n = here[1] + horiz * math.cos(math.radians(az))
+        up = pose.alt_m + vm.range_m * math.sin(math.radians(vm.elevation_deg))
+        self._fixes.append((t, e, n, up))
+        while self._fixes and t - self._fixes[0][0] > 2.0:
+            self._fixes.popleft()
+        ve = vn = 0.0
+        if len(self._fixes) >= 4 and self._fixes[-1][0] - self._fixes[0][0] >= 0.5:
+            t0, e0, n0, _ = self._fixes[0]
+            dt = t - t0
+            ve, vn = (e - e0) / dt, (n - n0) / dt
+            if math.hypot(ve, vn) > 30.0:  # range noise, not motion
+                ve = vn = 0.0
+        lat, lon = move(o[0], o[1], e, n)
+        self._vis.update(e=e, n=n, up=up, ve=ve, vn=vn, origin=o)
+        if not self.visual_last_known:
+            return
+        self._last_good_cue = Cue(track_id=-1, lat=lat, lon=lon, alt_m=up, sigma_m=max(5.0, 0.2 * vm.range_m),
+                                  vel_e=ve, vel_n=vn, selected=False, rx_t=t, data_age_s=0.0)
+        self._had_cue_or_lock = True
+
+    def predict_box(self, frame_w: float, frame_h: float, now: float | None = None):
+        """Where the last camera fix should be in the current frame, given how we have turned and
+        pitched since (and the target's own motion, if known): (cx, cy, gate radius px, span px),
+        or None. For the full-resolution crop and for keeping the lock when YOLO renumbers the track."""
+        v, pose = self._vis, self.pose
+        now = self.clock() if now is None else now
+        if v is None or pose is None or now - v["t"] > 3.0:
+            return None
+        age = now - v["t"]
+        az, el, span = v["az"], v["el"], v["span"]
+        if v.get("e") is not None:
+            o = v["origin"]
+            here = offset_m(o[0], o[1], pose.lat, pose.lon)
+            de, dn = v["e"] + v["ve"] * age - here[0], v["n"] + v["vn"] * age - here[1]
+            du = v["up"] - pose.alt_m
+            horiz = math.hypot(de, dn)
+            az, el = math.degrees(math.atan2(de, dn)) % 360.0, math.degrees(math.atan2(du, horiz))
+            lim = self.limits
+            if lim.obstacles and lim.obstacle_origin is not None:
+                from on_drone.route import line_blocked
+                oo = lim.obstacle_origin
+                me = (*offset_m(oo[0], oo[1], pose.lat, pose.lon), pose.alt_m + self.alt_offset_m)
+                it = (*offset_m(oo[0], oo[1], *move(o[0], o[1], v["e"] + v["ve"] * age, v["n"] + v["vn"] * age)),
+                      v["up"])
+                if line_blocked(me, it, lim.obstacles):
+                    return None  # it should be behind a building: what shows there now is something else
+            dist = math.hypot(horiz, du)
+            if v["range"] and dist > 1.0:
+                span = span * v["range"] / dist
+        pt = project(wrap180(az - pose.heading_deg), el, self.pursuit.cfg, pose, frame_w, frame_h)
+        if pt is None:
+            return None
+        gate = max(40.0, 3.0 * span) + 80.0 * age
+        return pt[0], pt[1], gate, span
 
     def _cue_plausible(self, cue: Cue, now: float) -> bool:
         """A cue whose track jumped faster than any small drone flies is bad data (the base's
@@ -373,6 +475,7 @@ class FlightLoop:
         if pose is not None:
             pose.t = now if not pose.t else pose.t
             self.pose = pose
+            self._poses.append((now, pose))
             if self.home is None or (getattr(self.fc, "can_launch", False) and not self.fc.armed()):
                 # home is where it stands until it arms (as ArduPilot sets its own home at arming), so an
                 # early, still-settling fix can't become the fence's centre
@@ -382,21 +485,32 @@ class FlightLoop:
         cue_meas = None
         if pose is not None:
             if obs is not None and new:
-                vm = measure(obs, self.pursuit.cfg, pose, self.pursuit.span_m)
-                match = self._matching_cue(vm, pose, now)
+                at = self._pose_at(frame.t) or pose  # the attitude the frame was taken at, not the latest
+                vm = measure(obs, self.pursuit.cfg, at, self.pursuit.span_m)
+                self._camera_fix(obs, vm, at, frame.t)
+                # hand off to the camera only once it has had a solid view (close enough to place and hold it)
+                # for a while: one big frame among flickering small ones is not a hand-off
+                solid = vm.range_m is not None and obs.span_px >= self.handoff_span_px
+                self._solid_since = (self._solid_since or frame.t) if solid else None
+                if self._solid_since is not None and frame.t - self._solid_since >= self.handoff_s:
+                    self._seen_visual = True
+                match = self._matching_cue(vm, pose, now) if self.cues_on else None
                 if match is not None:
                     self.cue_id = match.track_id
                     rel = self._relative(match, pose, now)
                     self.pursuit.learn_size(obs, rel.range_m, match.sigma_m)
             if obs is None:
-                cue = self._cue_to_follow(pose, now)
+                cue = self._cue_to_follow(pose, now) if self.cues_on else None
                 self.last_known = False
                 if cue is None and self._had_cue_or_lock:
                     # the base's sensors lost it too: go to where they last had it (moved on along its
                     # velocity for up to 2 s) rather than stop and hover
                     good = self._last_good_cue
                     cue = good if good is not None and good.age(now) <= self.last_known_s else None
-                    if cue is not None and self.corner_search:
+                    # a flicker (a frame or two without the box) is not "lost": search the corner and
+                    # climb only once it has been gone lost_grace_s
+                    self._searching = cue is not None and now - good.rx_t > self.lost_grace_s
+                    if cue is not None and self.corner_search and self._searching:
                         cue = self._corner_cue(cue)
                     self.last_known = cue is not None
                 if cue is not None:
@@ -446,7 +560,8 @@ class FlightLoop:
         elif mode is FlightMode.AUTONOMOUS:
             self.pursuit.yaw_by = None
             cmd = self.pursuit.step(flown, self._step_dt(now), pose) if update else self.cmd
-            if self.last_known and self.corner_search and self._lk_range is not None and self._lk_range < 15.0:
+            if self.last_known and self._searching and self.corner_search and self._lk_range is not None \
+                    and self._lk_range < 15.0:
                 cmd = StickCommand(yaw=0.5, throttle=cmd.throttle)  # at the corner: turn and look down each street
             self._send(self._safe(cmd, pose, searching=obs is None))
             cmd = self.cmd
@@ -559,7 +674,7 @@ class FlightLoop:
                 roll = (ve * math.cos(h) - vn * math.sin(h)) / self.max_speed_mps
                 self.limited = "fence"
         alt = pose.alt_m
-        if self.last_known and self.lost_alt_m is not None and alt < self.lost_alt_m:
+        if self.last_known and self._searching and self.lost_alt_m is not None and alt < self.lost_alt_m:
             throttle = max(throttle, min(1.0, 0.5 * (self.lost_alt_m - alt) / self.max_climb_mps))
             self.limited = self.limited or "lost_alt"
         if searching and lim.search_alt_m is not None and alt < lim.search_alt_m:

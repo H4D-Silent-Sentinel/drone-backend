@@ -270,3 +270,17 @@ def test_home_is_where_it_stands_until_armed():
     fc.pos = [5050.0, 0.0, 20.0]
     loop.tick(0.3)
     assert loop.home == home and loop.limited != "fence"
+
+
+def test_frame_measured_with_the_pose_it_was_taken_at():
+    from on_drone.control.pursuit import PursuitConfig, PursuitController
+    from on_drone.flight_loop import FlightLoop
+    from on_drone.geo import DroneState
+    from on_drone.sim.city import SimFC
+    from on_drone.sim.closed_loop import _Tango
+    loop = FlightLoop(SimFC((0.0, 0.0, 20.0)), PursuitController(PursuitConfig()), tango=_Tango(), link=None,
+                      log=lambda *_: None, clock=lambda: 0.0)
+    a = DroneState(lat=0, lon=0, alt_m=20, heading_deg=10, pitch_deg=0, roll_deg=0, t=1.0)
+    b = DroneState(lat=0, lon=0, alt_m=20, heading_deg=40, pitch_deg=0, roll_deg=0, t=1.2)
+    loop._poses.extend([(1.0, a), (1.2, b)])
+    assert loop._pose_at(1.03) is a and loop._pose_at(1.18) is b and loop._pose_at(5.0) is None

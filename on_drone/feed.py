@@ -126,6 +126,32 @@ class Feed:
         with self._lock:
             return self._jpeg, self._state
 
+    def _crop_pass(self, model, frame, targets: list[dict], lock, w: int, h: int, now: float) -> None:
+        """The locked drone isn't in this frame's detections (too small at the model's 640 px input, or
+        missed): look again at full resolution around where it should be. A hit keeps the lock's ID
+        and its VLM status (it is the same drone, found where it was predicted)."""
+        if lock.locked_id is None or any(t.get("id") == lock.locked_id for t in targets):
+            return
+        pred = self.flight.predict_box(w, h, now)
+        if pred is None:
+            return
+        from on_drone.crop import crop_window, pick_in_crop
+        x0, y0, x1, y1 = crop_window(pred[0], pred[1], w, h)
+        try:
+            res = model.predict(frame[y0:y1, x0:x1], imgsz=640, conf=0.2, verbose=False)[0]
+        except Exception:  # noqa: BLE001 - a failed extra pass must never stop the feed
+            return
+        names = getattr(res, "names", {}) or {}
+        dets = []
+        for b in getattr(res, "boxes", None) or []:
+            xyxy = [float(v) for v in b.xyxy[0].tolist()]
+            dets.append({"box": xyxy, "conf": float(b.conf[0]), "label": str(names.get(int(b.cls[0]), "drone"))})
+        hit = pick_in_crop(dets, x0, y0, pred)
+        if hit is not None:
+            status = lock._last_status or "unverified"
+            targets.append({"id": lock.locked_id, "conf": hit["conf"], "label": hit["label"], "box": hit["box"],
+                            "verification": {"status": status}, "crop": True})
+
     def ensure_vlm(self) -> None:
         health = os.environ.get("VLM_URL", "http://127.0.0.1:8002/verify").rsplit("/", 1)[0] + "/health"
         try:
@@ -207,6 +233,8 @@ class Feed:
             cue_match = None
             if self.flight is not None:
                 cue_match = lambda t, w=w, h=h: self.flight.cue_match(t, w, h)  # noqa: E731
+                lock.predict = lambda w=w, h=h, now=now: self.flight.predict_box(w, h, now)  # noqa: E731
+                self._crop_pass(model, frame, targets, lock, w, h, now)
             locked = lock.update(targets, now, cue_match=cue_match)
             if self.flight is not None:
                 obs = None

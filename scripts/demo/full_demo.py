@@ -260,6 +260,8 @@ def main() -> int:
     ap.add_argument("--after-landing", type=float, default=25.0, help="keep running this long after it lands, s")
     ap.add_argument("--max-seconds", type=float, default=600.0)
     ap.add_argument("--no-open", action="store_true", help="don't open the browser pages")
+    ap.add_argument("--vision-only", action="store_true",
+                    help="the C2 hands the drone to the chaser, which then follows on its camera alone")
     ap.add_argument("--fixed-camera", action="store_true",
                     help="camera fixed to the airframe instead of on a pitch gimbal (to compare)")
     ap.add_argument("--instance", type=int, default=0,
@@ -346,6 +348,7 @@ def main() -> int:
                                       "--camera-tilt", str(CH["camera_tilt_deg"]),
                                       *(["--gimbal-pitch"] if gimbal else []),
                                       *(["--corner-search"] if CH.get("corner_search") else []),
+                                      *(["--vision-only"] if a.vision_only else []),
                                       *(["--lost-alt", str(CH["lost_alt_m"])] if CH.get("lost_alt_m") else []),
                                       "--height-offset", str(CH["height_offset_m"]),
                                       "--obstacles", str(world), "--max-speed", str(a.max_speed),

@@ -211,3 +211,14 @@ def test_gimbal_keeps_it_in_view():
                   search_alt_m=32.0, camera_tilt_deg=-25, height_offset_m=10, real_cues=True)
     fixed, gimbal = run(sc, 120, 1), run(replace(sc, gimbal=True), 120, 1)
     assert gimbal["locked"] > fixed["locked"] + 0.05
+
+
+def test_lock_handover_and_crop_never_take_the_bird():
+    """Keeping the lock through YOLO ID changes must not hand it to the gull that crosses where the drone
+    went behind a building (building map + confidence guard)."""
+    from dataclasses import replace
+
+    from on_drone.sim.closed_loop import SCENARIOS, run
+    sc = replace(SCENARIOS[3], handover=True, crop=True)
+    for seed in (1, 2, 3):
+        assert run(sc, 120, seed)["false lock"] == 0

@@ -272,6 +272,32 @@ On the aircraft:
 Flags: `--gimbal-pitch` (chaser), `scripts/sitl/view.py --gimbal-pitch`, `closed_loop` `Scenario(gimbal=True)`.
 The demo uses it by default; `full_demo.py --fixed-camera` shows the difference.
 
+### Vision-only following (`--vision-only`)
+
+ROAREE's cues hand the drone over; after that the chaser flies on its camera alone. Each piece below is off in
+`closed_loop` unless asked for (Scenario flags), and on in the chaser and the demo.
+
+| Piece | What it does | Flag / code |
+|---|---|---|
+| Hand-off rule | cues keep guiding until the camera has held a solid view (box ≥ 8 px, so the drone can be ranged) for 1 s | `FlightLoop.handoff_span_px`, `handoff_s` |
+| Own last known position | each camera fix gives the drone's map position (bearing, elevation, range from size) and velocity; when the camera loses it, that's where to go, and the same corner search / climb as with ROAREE | `FlightLoop._camera_fix` |
+| Re-lock on its own track | a detection where the lost drone should be by now (uncertainty grows 4 m/s) re-locks like a cue would; map and distance checks still apply | `FlightLoop.cue_match` → `_own_cue` |
+| Lock through YOLO ID changes | a new ID where the locked drone is predicted (our own turns and pitch taken out), of its size, scoring ≥ 0.55, inherits the lock within 2 s; never when the map puts the drone behind a building | `TargetLock.predict`, `FlightLoop.predict_box` |
+| Full-resolution crop | when the locked drone is missing from a frame, a second YOLO pass on a 640 px native-resolution window around where it should be | `on_drone/crop.py`, `Feed._crop_pass` |
+| Pose at capture time | each frame is measured with the attitude from when it was taken, not the latest | `FlightLoop._pose_at` |
+
+Lost-drone search (corner, climb) starts only after 2 s without the box (`lost_grace_s`): a 5 px drone flickers,
+and treating every flicker as "lost" sent the chaser climbing until the drone was too small to see.
+
+Results (Erbil, pitch-stabilised camera):
+- Fast sim, real sensor gaps, 4 runs: vision-only 3% as first built → 57% with the hand-off rule → **64%** with the
+  lock handover. The crop added nothing measurable here. C2 throughout: 77%.
+- Full demo on ArduPilot SITL, 3 runs: **vision-only 57–61%**, against 57% for the C2-guided run in the same batch.
+  The chaser ended 5–24 m from where the target landed.
+- No false locks in any scenario (gull crossing included, `test_lock_handover_and_crop_never_take_the_bird`).
+
+Still slow: getting the lock back after a real loss takes a median of 18–27 s per run.
+
 ## Acoustic + RF on the drone
 
 - **Acoustic**: optional onboard mic pipeline for close-range confirmation. Field-node LoRa network remains in `sentinel`; do not duplicate node firmware here.

@@ -66,6 +66,8 @@ def parse_args() -> argparse.Namespace:
     s.add_argument("--alt-max", type=float, help="don't climb above this height above home, m")
     s.add_argument("--search-alt", type=float, help="while flying on a ROAREE cue (target not in view), climb to "
                    "at least this height above home, e.g. above the rooftops")
+    s.add_argument("--vision-only", action="store_true",
+                   help="ROAREE cues hand the drone over, then the camera alone (once it has held a solid view 1 s)")
     s.add_argument("--corner-search", action="store_true",
                    help="when ROAREE loses the drone, fly to the corner it was heading into (building map) and look")
     s.add_argument("--lost-alt", type=float, help="when ROAREE loses the drone, climb to this for a wider view, m")
@@ -141,6 +143,7 @@ def build_loop(args, log=print) -> FlightLoop:
                       standoff_max=args.standoff_max, log=log, limits=limits, alt_offset_m=args.alt_offset,
                       max_speed_mps=args.max_speed)
     loop.corner_search, loop.lost_alt_m = args.corner_search, args.lost_alt
+    loop.vision_only = args.vision_only
     return loop
 
 

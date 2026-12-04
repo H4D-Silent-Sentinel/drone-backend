@@ -205,11 +205,14 @@ class YoloSim:
         self.ids: dict[str, tuple[int, float]] = {}  # object -> (id, last seen)
         self.next_id = 1
 
-    def detect(self, name: str, box_span, t: float, base_conf: float):
+    def detect(self, name: str, box_span, t: float, base_conf: float, crop: bool = False):
+        """crop: the object is inside a full-resolution crop pass (the model sees it at native size,
+        twice what it gets from the 1280 px frame scaled to its 640 px input)."""
         if box_span is None:
             return None
         box, span, _ = box_span
-        p = 0.95 if span >= 6 else (0.6 if span >= 3 else 0.0)
+        span_eff = span * 2.0 if crop else span
+        p = 0.95 if span_eff >= 6 else (0.6 if span_eff >= 3 else 0.0)
         if self.rng.random() > p:
             return None
         tid, seen = self.ids.get(name, (None, -1e9))
@@ -217,7 +220,7 @@ class YoloSim:
             tid, self.next_id = self.next_id, self.next_id + 1
         self.ids[name] = (tid, t)
         n = lambda: self.rng.gauss(0, 0.5)  # noqa: E731
-        conf = max(0.05, min(0.99, base_conf * (1.0 if span >= 8 else 0.7) + self.rng.gauss(0, 0.05)))
+        conf = max(0.05, min(0.99, base_conf * (1.0 if span_eff >= 8 else 0.7) + self.rng.gauss(0, 0.05)))
         return {"id": tid, "conf": conf, "label": "drone", "box": [box[0] + n(), box[1] + n(), box[2] + n(), box[3] + n()],
                 "_truth": name, "_span": span}
 

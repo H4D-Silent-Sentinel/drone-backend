@@ -194,6 +194,28 @@ def angles(obs: TrackObservation, cfg: PursuitConfig, attitude: DroneState | Non
     return bearing, elevation
 
 
+def project(bearing_deg: float, elevation_deg: float, cfg: PursuitConfig, attitude: DroneState | None,
+            frame_w: float, frame_h: float) -> tuple[float, float] | None:
+    """Where a direction (level frame: bearing from the nose, elevation from the horizon) lands in the
+    image: the inverse of angles(). None if it is behind the camera."""
+    if abs(bearing_deg) >= 89.0:
+        return None
+    f = cfg.camera.focal_px(frame_w)
+    pitch = roll = 0.0
+    if attitude is not None:
+        pitch, roll = attitude.pitch_deg, attitude.roll_deg
+        if cfg.camera.gimbal_pitch:
+            pitch = 0.0
+    e_cam = elevation_deg - cfg.camera.tilt_deg - pitch
+    if abs(e_cam) >= 89.0:
+        return None
+    u1 = f * math.tan(math.radians(bearing_deg))
+    v1 = math.tan(math.radians(e_cam)) * math.hypot(f, u1)
+    r = math.radians(roll)
+    u, v = u1 * math.cos(r) - v1 * math.sin(r), u1 * math.sin(r) + v1 * math.cos(r)
+    return frame_w / 2.0 + u, frame_h / 2.0 - v
+
+
 def measure(obs: TrackObservation, cfg: PursuitConfig, attitude: DroneState | None = None,
             span_m: float | None = None) -> Measurement:
     bearing, elevation = angles(obs, cfg, attitude)

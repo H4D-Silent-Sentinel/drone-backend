@@ -24,6 +24,7 @@ Keeping a lock is lenient, because losing a real drone is the costlier mistake:
 
 from __future__ import annotations
 
+import math
 import time
 
 CONFIRMED, REJECTED = "confirmed", "rejected"
@@ -42,6 +43,12 @@ class TargetLock:
         self.reason: str | None = None  # why the current lock started: "vlm", "cue" or "yolo"
         self.rejections = 0
         self.recheck = None  # optional callback(track_id): ask the verifier to look again now
+        # optional callback() -> (cx, cy, gate_px, span_px) | None: where the locked drone should be in this
+        # frame (FlightLoop.predict_box). With it, a new YOLO ID there takes over the lock (handover_s).
+        self.predict = None
+        self.handover_s = 2.0
+        self.handover_conf = 0.55  # v4 rates drones 0.75-0.90 and gulls 0.30-0.40: a handover needs a drone-like score
+        self.handovers = 0
         self._last_status: str | None = None
         self._last_seen = 0.0
         self._streak: dict[int, int] = {}
@@ -93,10 +100,14 @@ class TargetLock:
                     self._last_seen = now
                     return mine
                 self.locked_id = None  # rejected twice in a row: not a drone
-            elif now - self._last_seen > self.lose_s:
-                self.locked_id = None  # gone too long: a new lock needs confirming
             else:
-                return None  # briefly out of view: the pursuer coasts, nothing else is picked
+                took = self._handover(targets, now)
+                if took is not None:
+                    return took
+                window = self.lose_s + (self.handover_s if self.predict is not None else 0.0)
+                if now - self._last_seen <= window:
+                    return None  # briefly out of view: the pursuer coasts, nothing else is picked
+                self.locked_id = None  # gone too long: a new lock needs confirming
             self.reason, self.rejections, self._last_status = None, 0, None
 
         candidates = [(t, self._confirmation(t)) for t in targets if t.get("id") is not None]
@@ -106,6 +117,32 @@ class TargetLock:
         best, why = max(candidates, key=lambda c: (c[1] == "vlm" or c[1] == "cue", float(c[0].get("conf") or 0)))
         self.locked_id, self.reason, self._last_seen = best["id"], why, now
         self.rejections, self._last_status = 0, self._status(best)
+        return best
+
+    def _handover(self, targets: list[dict], now: float) -> dict | None:
+        """The locked track vanished: YOLO's tracker often gives the same drone a new ID after a miss
+        or a hard turn. A detection where the drone should be (from our own motion and its last fix),
+        of about its size, not rejected by the VLM, carries the lock on."""
+        if self.predict is None or now - self._last_seen > self.lose_s + self.handover_s:
+            return None
+        p = self.predict()
+        if p is None:
+            return None
+        cx, cy, gate, span = p
+        best, best_d = None, None
+        for t in targets:
+            if t.get("id") is None or t.get("id") == self.locked_id or self._status(t) == REJECTED \
+                    or float(t.get("conf") or 0) < self.handover_conf:
+                continue
+            x1, y1, x2, y2 = t["box"]
+            d = math.hypot((x1 + x2) / 2 - cx, (y1 + y2) / 2 - cy)
+            size = max(x2 - x1, y2 - y1)
+            if d <= gate and (span <= 0 or 0.5 <= size / max(span, 1.0) <= 2.0) and (best_d is None or d < best_d):
+                best, best_d = t, d
+        if best is None:
+            return None
+        self.locked_id, self._last_seen, self._last_status = best["id"], now, self._status(best)
+        self.handovers += 1
         return best
 
     @staticmethod

@@ -51,6 +51,7 @@ def run_virtual(loop, port: int, lock: TargetLock | None = None, log=print, rate
         w, h = float(msg.get("w", 1280)), float(msg.get("h", 720))
         now = loop.clock()
         targets = msg.get("targets") or []
+        lock.predict = lambda: loop.predict_box(w, h, now)
         locked = lock.update(targets, now, cue_match=lambda t: loop.cue_match(t, w, h))
         obs = None
         if locked is not None:
@@ -59,6 +60,7 @@ def run_virtual(loop, port: int, lock: TargetLock | None = None, log=print, rate
                                    conf=float(locked.get("conf") or 0), track_id=locked.get("id"))
         loop.offer(obs, locked, now)
         est = loop.pursuit.estimate()
+        pred = loop.predict_box(w, h, now)
         cue = loop.cues.get(loop.cue_id, now) or loop.cues.last_known(loop.cue_id, loop.last_known_s, now)
         reply = {"type": "lock", "locked_id": lock.locked_id, "in_view": locked is not None,
                  "lock_by": lock.reason, "mode": loop.mode.value, "reason": loop.reason,
@@ -67,7 +69,10 @@ def run_virtual(loop, port: int, lock: TargetLock | None = None, log=print, rate
                  "limited": loop.limited, "cmd": [round(loop.cmd.pitch, 2), round(loop.cmd.roll, 2),
                                                   round(loop.cmd.yaw, 2), round(loop.cmd.throttle, 2)],
                  "bearing_deg": est.get("bearing_deg"), "cue_id": loop.cue_id,
-                 "cue_ll": None if cue is None else list(cue.position(now)[:2])}
+                 "cue_ll": None if cue is None else list(cue.position(now)[:2]),
+                 # where the next frame's full-resolution crop should look (the world models the crop pass)
+                 "crop": None if pred is None or lock.locked_id is None else [round(pred[0]), round(pred[1])],
+                 "handovers": lock.handovers}
         try:
             sock.sendto(json.dumps(reply).encode(), addr)
         except OSError:

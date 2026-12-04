@@ -187,8 +187,12 @@ def world_feeds(st: State, cam: CameraSim, truth_to, chaser_to, seed: int) -> No
                 st.visible = p is not None and not hidden and p[1] >= 2
         if chaser_to and k % 2 == 0:
             dets = []
+            with st.lock:
+                crop = (st.chaser.get("crop") if now - st.chaser_t < 1.0 else None)
             if p is not None and not hidden and started:
-                d = yolo.detect("target", p, t, 0.85)
+                inside = crop is not None and math.hypot((p[0][0] + p[0][2]) / 2 - crop[0],
+                                                         (p[0][1] + p[0][3]) / 2 - crop[1]) <= 320
+                d = yolo.detect("target", p, t, 0.85, crop=inside)
                 if d:
                     dets.append(d)
             vlm.update(dets, t)
