@@ -181,7 +181,7 @@ function drawMap(f) {
 function drawCam(f) {
   const c = f.chaser;
   cam.position.copy(toThree(c[0], c[1], c[2]));
-  cam.rotation.set((c[4] + tilt) * Math.PI / 180, -c[3] * Math.PI / 180, -c[5] * Math.PI / 180);
+  cam.rotation.set(((W.gimbal ? 0 : c[4]) + tilt) * Math.PI / 180, -c[3] * Math.PI / 180, -c[5] * Math.PI / 180);
   targetMesh.position.copy(toThree(...f.target));
   targetMesh.rotation.y = (f.t * 0.7) % (2 * Math.PI);
   if (f.bird) { birdMesh.visible = true; birdMesh.position.copy(toThree(...f.bird)); } else birdMesh.visible = false;

@@ -200,12 +200,12 @@ def world_feeds(st: State, cam: CameraSim, truth_to, chaser_to, seed: int) -> No
         k += 1
 
 
-def page(buildings, hfov: float, tilt: float, demo: bool, style=None, title=None) -> bytes:
+def page(buildings, hfov: float, tilt: float, demo: bool, style=None, title=None, gimbal=False) -> bytes:
     data = {"live": True, "title": title or ("Full-system demo: chaser" if demo else "ArduPilot SITL, live"),
             "subtitle": ("ArduPilot simulator · simulated camera · ROAREE cues" if demo
                          else "fly with the Tango · buildings are visual only"),
             "world": {"buildings": [[b.x0, b.y0, b.x1, b.y1, b.h] for b in buildings],
-                      "hfov_deg": hfov, "tilt_deg": tilt, "target_size": TARGET_SIZE,
+                      "hfov_deg": hfov, "tilt_deg": tilt, "target_size": TARGET_SIZE, "gimbal": gimbal,
                       **({"style": style} if style else {})}}
     html = (ROOT / "on_drone/sim/viewer.html").read_text()
     return html.replace("__DATA__", json.dumps(data)).encode()
@@ -226,6 +226,7 @@ def main() -> int:
     ap.add_argument("--target-alt", type=float, default=20.0)
     ap.add_argument("--hfov", type=float, default=78.0)
     ap.add_argument("--camera-tilt", type=float, default=0.0, help="degrees, up is positive")
+    ap.add_argument("--gimbal-pitch", action="store_true", help="camera on a pitch-stabilised mount")
     ap.add_argument("--seed", type=int, default=1, help="which random city")
     ap.add_argument("--demo", action="store_true", help="full-system demo world (see above)")
     ap.add_argument("--world-out", default=str(ROOT / "sim_out/world.json"), help="--demo: where to write the world")
@@ -256,13 +257,13 @@ def main() -> int:
         speed = 5.0 if a.target_speed is None else a.target_speed
         target = Mover(street_route(alt_m=a.target_alt), speed_mps=max(speed, 0.1))
     st = State(target, buildings, a.demo, base)
-    cam = CameraSim(hfov_deg=a.hfov, tilt_deg=a.camera_tilt)
+    cam = CameraSim(hfov_deg=a.hfov, tilt_deg=a.camera_tilt, gimbal_pitch=a.gimbal_pitch)
     threading.Thread(target=read_mavlink, args=(a.mavlink, st), daemon=True).start()
     threading.Thread(target=move_target, args=(st, speed, a.start_delay if a.demo else 0.0), daemon=True).start()
     threading.Thread(target=world_feeds, daemon=True, args=(
         st, cam, addr(a.truth_to) if a.demo else None, addr(a.chaser_to) if a.demo else None, a.seed)).start()
     body = page(buildings, a.hfov, a.camera_tilt, a.demo, style=(w or {}).get("style"),
-                title=None if not w else f"Chaser: {w['name'].split(': ', 1)[-1]}")
+                title=None if not w else f"Chaser: {w['name'].split(': ', 1)[-1]}", gimbal=a.gimbal_pitch)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

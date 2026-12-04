@@ -105,6 +105,7 @@ class Measurement:
 class CameraModel:
     hfov_deg: float = 78.0  # horizontal field of view of the chaser camera
     tilt_deg: float = 0.0  # camera pitched up (+) or down (-) from the airframe's forward axis
+    gimbal_pitch: bool = False  # on a pitch-stabilised mount: tilt is from the horizon, not the airframe
 
     def focal_px(self, frame_w: float) -> float:
         return (frame_w / 2.0) / math.tan(math.radians(self.hfov_deg) / 2.0)
@@ -184,6 +185,8 @@ def angles(obs: TrackObservation, cfg: PursuitConfig, attitude: DroneState | Non
     pitch = roll = 0.0
     if attitude is not None:
         pitch, roll = attitude.pitch_deg, attitude.roll_deg
+        if cfg.camera.gimbal_pitch:
+            pitch = 0.0  # the mount already takes the airframe's pitch out
         r = math.radians(roll)
         u, v = u * math.cos(r) + v * math.sin(r), -u * math.sin(r) + v * math.cos(r)
     bearing = math.degrees(math.atan2(u, f))

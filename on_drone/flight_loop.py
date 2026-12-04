@@ -27,13 +27,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import dataclasses
 import math
 
 from on_drone.control.assist import PilotSticks, assist_command
 from on_drone.control.pursuit import PursuitController, TrackObservation, estimate_range, from_cue, measure
 from on_drone.cues import Cue, CueBook
 from on_drone.fc_interface.base import StickCommand
-from on_drone.geo import DroneState, offset_m, relative, wrap180
+from on_drone.geo import DroneState, move, offset_m, relative, wrap180
 from on_drone.launch import Launcher
 from on_drone.modes.manager import FlightMode, ModeInputs, ModeManager
 from on_drone.modes.rc import pilot_sticks, standoff_from_rc, to_mode_inputs
@@ -225,6 +226,10 @@ class FlightLoop:
         self.cue_settle_s = 5.0
         self._cue_seen: dict[int, tuple[float, float, float]] = {}
         self._last_good_cue: Cue | None = None
+        self.corner_search = False  # when the base loses the drone, go to the corner it was heading into and look
+        self.lost_alt_m: float | None = None  # and climb to this for a wider view (None: stay)
+        self._corner = None
+        self._lk_range: float | None = None
         self._router = None
         self._route: tuple[float, tuple, float] | None = None  # (when, aim point, length)
 
@@ -249,13 +254,30 @@ class FlightLoop:
         lat, lon, alt = cue.position(now)
         return relative(pose, lat, lon, alt, cue.sigma_m, self.alt_offset_m)
 
+    def _cue_hidden(self, cue: Cue, pose: DroneState, now: float) -> bool:
+        """Whether the building map puts a building between us and where the cue says the drone is:
+        then whatever the camera sees on that bearing is not the cued drone (a bird in front of it)."""
+        lim = self.limits
+        if not lim.obstacles or lim.obstacle_origin is None:
+            return False
+        from on_drone.route import line_blocked
+        o = lim.obstacle_origin
+        lat, lon, alt = cue.position(now)
+        here = (*offset_m(o[0], o[1], pose.lat, pose.lon), pose.alt_m + self.alt_offset_m)
+        return line_blocked(here, (*offset_m(o[0], o[1], lat, lon), alt), lim.obstacles)
+
     def _matching_cue(self, m, pose: DroneState, now: float) -> Cue | None:
         best, best_err = None, None
         for cue in self.cues.fresh(now):
             rel = self._relative(cue, pose, now)
             gate = min(max(3.0 * rel.sigma_deg, 4.0), 15.0)
             db, de = abs(wrap180(m.bearing_deg - rel.bearing_deg)), abs(m.elevation_deg - rel.elevation_deg)
-            if db <= gate and de <= 1.5 * gate:
+            if m.range_m is not None and rel.range_m > 0 and not 0.65 <= m.range_m / rel.range_m <= 2.0:
+                # its size puts it at a different distance. The gate is as wide as the target's size is
+                # unknown: 0.25-0.7 m Group 1 drones against the 0.35 m assumed give 0.7-2x. A gull 30 m out
+                # on the bearing of a drone 55 m out (0.58x) is refused.
+                continue
+            if db <= gate and de <= 1.5 * gate and not self._cue_hidden(cue, pose, now):
                 err = db / gate + de / (1.5 * gate)
                 if best_err is None or err < best_err:
                     best, best_err = cue, err
@@ -273,6 +295,37 @@ class FlightLoop:
                 return False
         self._cue_seen[cue.track_id] = (now, lat, lon)
         return True
+
+    def _corner_cue(self, cue: Cue) -> Cue:
+        """Where to look for a drone the base just lost in a street canyon: not straight on through
+        the buildings, but the next intersection along the street it was heading down (from the
+        building map). Found by walking the street from its last position along its velocity until
+        the cross street opens up on both sides, or the street ends."""
+        lim = self.limits
+        key = (cue.track_id, cue.rx_t)
+        if self._corner is not None and self._corner[0] == key:
+            return self._corner[1]
+        out = dataclasses.replace(cue, vel_e=0.0, vel_n=0.0)  # the last position, not extrapolated
+        speed = math.hypot(cue.vel_e, cue.vel_n)
+        if lim.obstacles and lim.obstacle_origin is not None and speed >= 1.0:
+            o = lim.obstacle_origin
+            p = offset_m(o[0], o[1], cue.lat, cue.lon)
+            u = (cue.vel_e / speed, cue.vel_n / speed)
+            w = (-u[1], u[0])
+            inside = lambda e, n: any(x0 <= e <= x1 and y0 <= n <= y1  # noqa: E731
+                                      for x0, y0, x1, y1, h in lim.obstacles if h > cue.alt_m)
+            best = p
+            for k in range(1, 21):  # up to 80 m on
+                c = (p[0] + u[0] * 4 * k, p[1] + u[1] * 4 * k)
+                if inside(*c):
+                    break  # the street ends here (a T): the corner is just before it
+                best = c
+                if not inside(c[0] + w[0] * 12, c[1] + w[1] * 12) and not inside(c[0] - w[0] * 12, c[1] - w[1] * 12):
+                    break  # the cross street: an intersection
+            lat, lon = move(o[0], o[1], *best)
+            out = dataclasses.replace(out, lat=lat, lon=lon)
+        self._corner = (key, out)
+        return out
 
     def _cue_to_follow(self, pose: DroneState, now: float) -> Cue | None:
         cue = self.cues.get(self.cue_id, now)
@@ -343,9 +396,12 @@ class FlightLoop:
                     # velocity for up to 2 s) rather than stop and hover
                     good = self._last_good_cue
                     cue = good if good is not None and good.age(now) <= self.last_known_s else None
+                    if cue is not None and self.corner_search:
+                        cue = self._corner_cue(cue)
                     self.last_known = cue is not None
                 if cue is not None:
                     cue_meas = from_cue(self._relative(cue, pose, now), cue.track_id)
+                    self._lk_range = cue_meas.range_m if self.last_known else None
                     cue_meas = self._route_around(cue, cue_meas, pose, now)
         update = new or not fresh or cue_meas is not None
 
@@ -390,6 +446,8 @@ class FlightLoop:
         elif mode is FlightMode.AUTONOMOUS:
             self.pursuit.yaw_by = None
             cmd = self.pursuit.step(flown, self._step_dt(now), pose) if update else self.cmd
+            if self.last_known and self.corner_search and self._lk_range is not None and self._lk_range < 15.0:
+                cmd = StickCommand(yaw=0.5, throttle=cmd.throttle)  # at the corner: turn and look down each street
             self._send(self._safe(cmd, pose, searching=obs is None))
             cmd = self.cmd
         else:
@@ -501,6 +559,9 @@ class FlightLoop:
                 roll = (ve * math.cos(h) - vn * math.sin(h)) / self.max_speed_mps
                 self.limited = "fence"
         alt = pose.alt_m
+        if self.last_known and self.lost_alt_m is not None and alt < self.lost_alt_m:
+            throttle = max(throttle, min(1.0, 0.5 * (self.lost_alt_m - alt) / self.max_climb_mps))
+            self.limited = self.limited or "lost_alt"
         if searching and lim.search_alt_m is not None and alt < lim.search_alt_m:
             throttle = max(throttle, min(1.0, 0.5 * (lim.search_alt_m - alt) / self.max_climb_mps))
             self.limited = self.limited or "search_alt"

@@ -86,6 +86,10 @@ class Scenario:
     pursuit: dict = field(default_factory=dict)  # PursuitConfig overrides
     standoff_m: float = 15.0
     city: str = "grid"  # or one of Tai's Range cities (erbil, nyc, dc, doha): his buildings and the demo route
+    real_cues: bool = False  # city only: cues from the demo's sensor layout, with its gaps at corners
+    lost_alt_m: float | None = None  # climb to this when the base loses the drone (FlightLoop.lost_alt_m)
+    corner_search: bool = False  # go to the corner it was heading into and look, not straight on
+    gimbal: bool = False  # camera on a pitch-stabilised mount
     wall_margin_m: float = 4.0
 
 
@@ -115,12 +119,12 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
         route = [tuple(p) for p in w["route"][2:-1]]  # the street part of the demo route, looped
         target = Mover(route + route[-2:0:-1], speed_mps=7.0)
     bird = Mover([(150, 70, 20), (190, 70, 22), (190, 110, 20), (150, 110, 22)], speed_mps=6.0)
-    cam = CameraSim(tilt_deg=sc.camera_tilt_deg)
+    cam = CameraSim(tilt_deg=sc.camera_tilt_deg, gimbal_pitch=sc.gimbal)
     from on_drone.fc_interface.mavlink import MavlinkConfig
     fc = SimFC(sc.start, sc.heading_deg, MavlinkConfig(max_speed_mps=sc.max_speed_mps))
     clock = [0.0]
     link = _Link()
-    cfg = PursuitConfig(camera=CameraModel(hfov_deg=cam.hfov_deg, tilt_deg=cam.tilt_deg),
+    cfg = PursuitConfig(camera=CameraModel(hfov_deg=cam.hfov_deg, tilt_deg=cam.tilt_deg, gimbal_pitch=sc.gimbal),
                         target_span_m=sc.assumed_size_m,
                         standoff_m=sc.standoff_m, height_offset_m=sc.height_offset_m, max_speed_mps=sc.max_speed_mps,
                         **sc.pursuit)
@@ -134,7 +138,13 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
     yolo, vlm = YoloSim(rng), VlmSim(rng, false_reject=sc.false_reject)
     lock = TargetLock(clock=lambda: clock[0])
     lock.recheck = vlm.recheck
-    feed = CueFeed(rng, enabled=sc.cues)
+    if sc.real_cues and sc.city != "grid":
+        from on_drone.sim.city import SensorCueFeed
+        feed = SensorCueFeed(rng, enabled=sc.cues, world=w, buildings=city)
+    else:
+        feed = CueFeed(rng, enabled=sc.cues)
+    loop.lost_alt_m = sc.lost_alt_m
+    loop.corner_search = sc.corner_search
 
     ticks = int(seconds * RATE)
     n_view = n_lock = n_false = n_follow = 0
@@ -220,6 +230,7 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
         "hidden": hidden_events, "recovered <10 s": recovered,
         "range m": statistics.median(ranges) if ranges else None, "wall hits": hits,
         "learned size m": loop.pursuit.learned_span_m,
+        "cue gaps": getattr(feed, "gaps", 0) / max(1, getattr(feed, "scans", 1)),
     }
 
 

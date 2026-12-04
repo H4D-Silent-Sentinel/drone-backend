@@ -55,6 +55,8 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--target-size", type=float, default=0.35, help="target tip-to-tip size for range, m")
     g.add_argument("--hfov", type=float, default=78.0, help="chaser camera horizontal field of view, deg")
     g.add_argument("--camera-tilt", type=float, default=0.0, help="camera pitched up (+) / down (-), deg")
+    g.add_argument("--gimbal-pitch", action="store_true",
+                   help="camera on a pitch-stabilised mount: --camera-tilt is from the horizon, not the airframe")
     g.add_argument("--height-offset", type=float, default=0.0, help="hold this far above the target, m")
     g.add_argument("--max-speed", type=float, default=5.0,
                    help="top horizontal speed, m/s; must beat the target's speed to keep up (sim: 7 m/s target, 12)")
@@ -64,6 +66,9 @@ def parse_args() -> argparse.Namespace:
     s.add_argument("--alt-max", type=float, help="don't climb above this height above home, m")
     s.add_argument("--search-alt", type=float, help="while flying on a ROAREE cue (target not in view), climb to "
                    "at least this height above home, e.g. above the rooftops")
+    s.add_argument("--corner-search", action="store_true",
+                   help="when ROAREE loses the drone, fly to the corner it was heading into (building map) and look")
+    s.add_argument("--lost-alt", type=float, help="when ROAREE loses the drone, climb to this for a wider view, m")
     s.add_argument("--launch-alt", type=float, default=20.0, help="take-off height for a launch, m")
     s.add_argument("--auto-launch", type=float, metavar="RANGE",
                    help="launch on its own when a ROAREE track is within RANGE m (still needs the pilot's "
@@ -76,7 +81,8 @@ def parse_args() -> argparse.Namespace:
 
 
 def pursuit_config(args) -> PursuitConfig:
-    return PursuitConfig(camera=CameraModel(hfov_deg=args.hfov, tilt_deg=args.camera_tilt),
+    return PursuitConfig(camera=CameraModel(hfov_deg=args.hfov, tilt_deg=args.camera_tilt,
+                                            gimbal_pitch=args.gimbal_pitch),
                          target_span_m=args.target_size, standoff_m=args.standoff,
                          min_range_m=args.min_range, height_offset_m=args.height_offset,
                          max_speed_mps=args.max_speed)
@@ -129,11 +135,13 @@ def build_loop(args, log=print) -> FlightLoop:
     launcher = Launcher(LaunchConfig(alt_m=args.launch_alt, auto_range_m=args.auto_launch), log=log)
     if args.auto_launch is not None:
         log(f"auto-launch ON: a ROAREE track within {args.auto_launch:.0f} m launches (needs the switch at GUIDED)")
-    return FlightLoop(fc, PursuitController(pursuit_config(args)), ModeManager(), tango, link,
+    loop = FlightLoop(fc, PursuitController(pursuit_config(args)), ModeManager(), tango, link,
                       launcher=launcher,
                       bench_autonomous=bench_autonomous, standoff_min=args.standoff_min,
                       standoff_max=args.standoff_max, log=log, limits=limits, alt_offset_m=args.alt_offset,
                       max_speed_mps=args.max_speed)
+    loop.corner_search, loop.lost_alt_m = args.corner_search, args.lost_alt
+    return loop
 
 
 def run_sim(loop: FlightLoop, rate: float) -> None:

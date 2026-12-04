@@ -79,8 +79,11 @@ def _tai_world(name: str) -> dict:
         "cruise_alt_m": cruise,
         # the chaser's tactic here: fly the cue above the roofs, camera tilted down, hold above the target
         # (closed-loop sim, Erbil: camera locked 89% vs 49% flying at street level)
+        # closed-loop sim with real sensor gaps, Erbil: a pitch-stabilised camera locks 69% vs 53% fixed to the
+        # airframe (which points at the ground when it sprints); corner search + climbing when lost on top
         "chaser": {"search_alt_m": cfg["hMax"] + 8.0, "camera_tilt_deg": -25.0, "height_offset_m": 10.0,
-                   "standoff_m": 15.0},
+                   "standoff_m": 15.0, "gimbal_pitch": True, "corner_search": True,
+                   "lost_alt_m": cfg["hMax"] + 28.0},
         "boxes": [[b.x0, b.y0, b.x1, b.y1, round(b.h, 2)] for b in city],
         "style": style(name),  # Tai's colours, so the views look like his Range
         "route": route,

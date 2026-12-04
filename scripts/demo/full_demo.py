@@ -124,7 +124,7 @@ class Score:
         self.samples.append({"t": round(t - self.t_go, 1), "flying": not landed, "c2_fresh": bool(fresh),
                              "target": tgt, "chaser_to_target_m": None if not (tgt and ch) else round(math.dist(ch[:3], tgt), 1),
                              "chaser_reason": w.get("reason"), "c2_tracks": len(tracks),
-                             "debug": w.get("debug"), "routing": w.get("routing"),
+                             "debug": w.get("debug"), "routing": w.get("routing"), "visible": w.get("visible"),
                              "c2_track_pos": [[round(x["e"], 1), round(x["n"], 1)] for x in tracks],
                              "c2_err_m": err, "armed": armed, "locked": locked,
                              "chaser": w.get("chaser"), "seen_by": fresh[0]["seen_by"] if fresh else []})
@@ -260,6 +260,8 @@ def main() -> int:
     ap.add_argument("--after-landing", type=float, default=25.0, help="keep running this long after it lands, s")
     ap.add_argument("--max-seconds", type=float, default=600.0)
     ap.add_argument("--no-open", action="store_true", help="don't open the browser pages")
+    ap.add_argument("--fixed-camera", action="store_true",
+                    help="camera fixed to the airframe instead of on a pitch gimbal (to compare)")
     ap.add_argument("--instance", type=int, default=0,
                     help="run a second copy alongside another simulator: 1 shifts every port up (SITL +10, "
                          "pages +1, C2 ports +100); --tango needs instance 0")
@@ -291,6 +293,7 @@ def main() -> int:
     world = OUT / "world.json"
     W = write_world(str(world), a.seed, a.city)
     CH = W["chaser"]
+    gimbal = CH.get("gimbal_pitch", False) and not a.fixed_camera
     home = W["home"]
     procs: list[subprocess.Popen] = []
     names: dict[int, str] = {}
@@ -318,7 +321,8 @@ def main() -> int:
             tango.set(mode=HIGH, throttle=LOW)
 
         print(f"2/5 world (street grid, target, chaser camera): http://127.0.0.1:{P.view}", flush=True)
-        procs.append(start("world", [sys.executable, "-u", "scripts/sitl/view.py", "--demo", "--world", str(world), "--camera-tilt", str(CH["camera_tilt_deg"]), "--start-delay", str(a.start_delay),
+        procs.append(start("world", [sys.executable, "-u", "scripts/sitl/view.py", "--demo", "--world", str(world), "--camera-tilt", str(CH["camera_tilt_deg"]),
+                                     *(["--gimbal-pitch"] if gimbal else []), "--start-delay", str(a.start_delay),
                                      "--port", str(P.view), "--mavlink", f"tcp:127.0.0.1:{P.sitl + 3}",
                                      "--truth-to", f"127.0.0.1:{P.truth}", "--chaser-to", f"127.0.0.1:{P.camera}"],
                            ROOT))
@@ -340,6 +344,9 @@ def main() -> int:
                                       "--launch-alt", str(CH["search_alt_m"] or W["cruise_alt_m"]),
                                       *(["--search-alt", str(CH["search_alt_m"])] if CH["search_alt_m"] else []),
                                       "--camera-tilt", str(CH["camera_tilt_deg"]),
+                                      *(["--gimbal-pitch"] if gimbal else []),
+                                      *(["--corner-search"] if CH.get("corner_search") else []),
+                                      *(["--lost-alt", str(CH["lost_alt_m"])] if CH.get("lost_alt_m") else []),
                                       "--height-offset", str(CH["height_offset_m"]),
                                       "--obstacles", str(world), "--max-speed", str(a.max_speed),
                                       "--alt-min", "5", "--fence-radius", "800",

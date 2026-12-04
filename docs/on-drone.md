@@ -243,13 +243,34 @@ python scripts/sitl/view.py       # terminal 3, then open http://127.0.0.1:8095
 In the live view the buildings and the target are visual only: ArduPilot's physics does
 not know about them, so the page flags when you fly through a block.
 
-Chase-angle note from the replays: flying forward pitches the nose down (about 2° per m/s
-in the sim, more on a real 5-inch quad), and a fixed camera pitches with it, so a target
-at the same height rides high in the frame. With the 78° lens it stays in frame up to
-12 m/s, and tilting the camera up 10 to 20° costs nothing in the sim (in view 92% at 0,
-10 and 20°, 86% at 30°). A 10 to 15° up-tilt keeps the target off the frame edge at full
-speed, where lens distortion is worst; set it with `--camera-tilt` so the range and
-height maths account for it.
+### Chase angles: the camera needs a pitch-stabilised mount
+
+**Superseded note:** earlier replays suggested a fixed camera tilted up 10–15° was enough. That came from a sim drone
+that barely leaned (2° per m/s). ArduPilot's simulator shows the real picture: sprinting after a target, the
+chaser leans **30–45° nose down**. A camera fixed to the airframe then points at the ground, and the target
+(20–30° below, ahead) is above the top of the frame. In the full demo (Erbil, real ArduPilot SITL), with the
+chaser within 60 m, the target was in frame only 35–41% of the time.
+
+| Camera mount (full demo, Erbil, with corner search + climb when lost) | Camera locked on the target |
+|---|---|
+| Fixed to the airframe, tilted 25° down | 5% (1 run); 8–15% before the corner/climb changes |
+| Pitch-stabilised, 25° below the horizon | 48–67% (see the project's demo doc for the latest spread) |
+
+Re-tilting a fixed camera doesn't fix it (closed-loop sim with real sensor gaps: 46–55% at tilts from −25° to +10°,
+against 69% stabilised).
+
+On the aircraft:
+- **Servo tilt mount** (cheapest): one servo driven by ArduPilot's mount library, stabilising pitch.
+  `MNT1_TYPE = 1` (servo) and `SERVOn_FUNCTION = 7` (mount tilt/pitch) on the servo's output, then the
+  stabilisation and angle-range settings for your firmware version (check ArduPilot's "Servo Gimbal" page; the
+  names have moved between versions). Then run the chaser with `--gimbal-pitch --camera-tilt -25` (tilt is from the horizon).
+- **Small brushless gimbal**: smoother, heavier, costs more.
+- **Digital crop** (no moving parts): a wide vertical-field lens, with the Jetson cropping the window by the
+  measured pitch. It costs resolution, and resolution is what small, distant drones need, so use it only if the mount
+  can't carry a gimbal.
+
+Flags: `--gimbal-pitch` (chaser), `scripts/sitl/view.py --gimbal-pitch`, `closed_loop` `Scenario(gimbal=True)`.
+The demo uses it by default; `full_demo.py --fixed-camera` shows the difference.
 
 ## Acoustic + RF on the drone
 

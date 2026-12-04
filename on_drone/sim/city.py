@@ -143,7 +143,10 @@ class SimFC(FlightController):
         h = math.radians(self.heading)
         target = (fwd * math.sin(h) + right * math.cos(h), fwd * math.cos(h) - right * math.sin(h), up)
         a = min(1.0, dt / self.tau)
+        old = self.vel
         self.vel = [v + (tv - v) * a for v, tv in zip(self.vel, target)]
+        acc = [(nv - ov) / max(dt, 1e-3) for nv, ov in zip(self.vel, old)]
+        self.acc_body = (acc[0] * math.sin(h) + acc[1] * math.cos(h), acc[0] * math.cos(h) - acc[1] * math.sin(h))
         self.yaw_rate += (yr - self.yaw_rate) * min(1.0, dt / self.yaw_tau)
         self.heading = (self.heading + self.yaw_rate * dt) % 360.0
         self.pos = [p + v * dt for p, v in zip(self.pos, self.vel)]
@@ -151,8 +154,12 @@ class SimFC(FlightController):
     def pose(self) -> DroneState:
         fwd, right = self.body_velocity()
         lat, lon = move(*ORIGIN, self.pos[0], self.pos[1])
+        # a multirotor leans to hold speed against drag and, more, to accelerate (ArduPilot leans
+        # 30-45° when it sprints); the camera on the airframe leans with it
+        af, ar = getattr(self, "acc_body", (0.0, 0.0))
+        lean = lambda v, acc: max(-45.0, min(45.0, self.tilt * v + math.degrees(math.atan2(acc, 9.81))))  # noqa: E731
         return DroneState(lat=lat, lon=lon, alt_m=self.pos[2], heading_deg=self.heading,
-                          pitch_deg=-self.tilt * fwd, roll_deg=self.tilt * right, t=self.t)
+                          pitch_deg=-lean(fwd, af), roll_deg=lean(right, ar), t=self.t)
 
 
 @dataclass
@@ -161,6 +168,7 @@ class CameraSim:
     height: int = 720
     hfov_deg: float = 78.0
     tilt_deg: float = 0.0
+    gimbal_pitch: bool = False  # pitch-stabilised mount: the airframe's pitch does not tilt the view
 
     @property
     def focal(self) -> float:
@@ -174,7 +182,7 @@ class CameraSim:
         h = math.radians(st.heading_deg)
         fwd = d[0] * math.sin(h) + d[1] * math.cos(h)
         right = d[0] * math.cos(h) - d[1] * math.sin(h)
-        a = math.radians(self.tilt_deg + st.pitch_deg)  # where the camera axis points (elevation)
+        a = math.radians(self.tilt_deg + (0.0 if self.gimbal_pitch else st.pitch_deg))  # camera axis elevation
         z = fwd * math.cos(a) + d[2] * math.sin(a)
         y = -fwd * math.sin(a) + d[2] * math.cos(a)
         r = math.radians(st.roll_deg)  # the image rolls with the airframe
@@ -275,3 +283,58 @@ class CueFeed:
     def due(self, t: float):
         while self.queue and self.queue[0][0] <= t:
             yield self.queue.popleft()[1]
+
+
+@dataclass
+class SensorCueFeed(CueFeed):
+    """Cues the way the base's real sensors would give them in a city (the full demo's layout):
+    radar on the HQ roof and the camera post need a clear line of sight; the acoustic nodes hear
+    through buildings with a loss per building, and place the drone roughly (loudness only).
+    When nothing senses it, no cue: the gaps at street corners the full demo shows."""
+
+    world: dict = field(default_factory=dict)
+    buildings: list = field(default_factory=list)
+    building_db: float = 6.0
+    acoustic_noise_m: float = 15.0
+    gaps: int = 0  # scans with no sensor on the target (for the scores)
+    scans: int = 0
+
+    def sensed(self, p) -> tuple[str | None, float]:
+        """('radar' | 'post' | 'acoustic' | None, position noise in m) for a target at p."""
+        w = self.world
+        r = w["radar"]
+        if not blocked((r["e"], r["n"], r["height_m"]), p, self.buildings):
+            return "radar", self.noise_m
+        q = (w["post"]["e"], w["post"]["n"], w["post"]["height_m"])
+        if math.hypot(p[0] - q[0], p[1] - q[1]) <= 150 and not blocked(q, p, self.buildings):
+            return "post", self.noise_m
+        heard = 0
+        for nd in w["nodes"]:
+            q = (nd["e"], nd["n"], nd["height_m"])
+            dist = max(1.0, math.dist(p, q))
+            walls = sum(blocked(q, p, [b]) for b in self.buildings)
+            heard += 85 - 20 * math.log10(dist) - 0.005 * dist - self.building_db * walls > 43
+        if heard >= 2:
+            return "acoustic", self.acoustic_noise_m
+        return None, 0.0
+
+    def step(self, t: float, target: Mover, track_id: int = 41) -> None:
+        if not self.enabled or t < self.next_t:
+            return
+        self.next_t = t + self.period_s
+        self.scans += 1
+        how, noise = self.sensed(target.pos) if target.pos[2] > 1.0 else (None, 0.0)
+        if how is None:
+            self.gaps += 1
+            return
+        e = target.pos[0] + self.rng.gauss(0, noise)
+        n = target.pos[1] + self.rng.gauss(0, noise)
+        lat, lon = move(*ORIGIN, e, n)
+        acoustic = how == "acoustic"
+        msg = {"v": 1, "type": "cue", "track_id": track_id, "lat": lat, "lon": lon,
+               "alt_m": target.pos[2] + self.rng.gauss(0, 2.0), "sigma_m": noise * 1.5,
+               "vel_e": target.vel[0] + self.rng.gauss(0, 2.0 if acoustic else 0.3),
+               "vel_n": target.vel[1] + self.rng.gauss(0, 2.0 if acoustic else 0.3), "confirmed": True,
+               "radar_age_s": None if acoustic else 0.1, "visual_age_s": None,
+               "acoustic_age_s": 0.2 if acoustic else None}
+        self.queue.append((t + self.latency_s, msg))

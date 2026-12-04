@@ -195,4 +195,19 @@ def test_closed_loop_cues_and_building_map_pay_off():
     camera_only = run(Scenario("cam", start, cues=False), 60, seed=1)
     with_map = run(Scenario("map", start, walls=True), 60, seed=1)
     assert camera_only["locked"] < 0.1
-    assert with_map["locked"] > 0.6 and with_map["wall hits"] == 0 and with_map["false lock"] == 0
+    # 0.45, not 0.6: since the sim drone leans like ArduPilot does (30-45° when sprinting), a camera
+    # fixed to the airframe loses the target more often; a pitch gimbal gets it back (test_gimbal_keeps_it_in_view)
+    assert with_map["locked"] > 0.45 and with_map["wall hits"] == 0 and with_map["false lock"] == 0
+
+
+def test_gimbal_keeps_it_in_view():
+    """Sprinting, the airframe pitches 30-45° nose down: a pitch-stabilised camera keeps the target in frame."""
+    from dataclasses import replace
+
+    from on_drone.sim.cities import street
+    from on_drone.sim.closed_loop import Scenario, run
+    b = street("erbil", 0.5, -0.5)
+    sc = Scenario("erbil", start=(b[0], b[1], 32.0), heading_deg=90, walls=True, city="erbil", max_speed_mps=15,
+                  search_alt_m=32.0, camera_tilt_deg=-25, height_offset_m=10, real_cues=True)
+    fixed, gimbal = run(sc, 120, 1), run(replace(sc, gimbal=True), 120, 1)
+    assert gimbal["locked"] > fixed["locked"] + 0.05
