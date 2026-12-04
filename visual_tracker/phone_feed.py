@@ -12,7 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = ROOT / "dashboard" / "phone.html"
+# the operator dashboard moved to its own repo (H4D-Silent-Sentinel/operator), cloned next to this one
+PAGE = next((p for p in (ROOT / "dashboard" / "phone.html", ROOT.parent / "operator" / "dashboard" / "phone.html")
+             if p.exists()), ROOT / "dashboard" / "phone.html")
 CERT_DIR = ROOT / ".venv" / "phone-cert"
 PHONE_PORT = int(os.environ.get("VT_PHONE_PORT", "8443"))
 MAX_FRAME = 4 * 1024 * 1024

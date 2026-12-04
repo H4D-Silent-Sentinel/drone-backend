@@ -22,19 +22,22 @@ class RoareeEndpoints:
 
 
 def sticks_payload(cmd) -> dict[str, float]:
+    """Sticks as flown. Throttle is the signed climb command (-1 sink .. 1 climb) that
+    the pursuit and the MAVLink backend use, so a descent is not shown as 0."""
     clamped = cmd.clamped()
     return {
         "roll": round(clamped.roll, 4),
         "pitch": round(clamped.pitch, 4),
         "yaw": round(clamped.yaw, 4),
-        "throttle": round(clamped.throttle, 4),
+        "throttle": round(max(-1.0, min(1.0, cmd.throttle)), 4),
     }
 
 
-def track_payload(track, frame_w: float = 640.0, frame_h: float = 480.0) -> dict[str, Any]:
+def track_payload(track, frame_w: float = 640.0, frame_h: float = 480.0,
+                  range_m: float | None = None) -> dict[str, Any]:
     width = max(frame_w, 1.0)
     height = max(frame_h, 1.0)
-    return {
+    out = {
         "id": track.track_id,
         "bbox": [
             round(track.x1 / width, 4),
@@ -45,6 +48,9 @@ def track_payload(track, frame_w: float = 640.0, frame_h: float = 480.0) -> dict
         "conf": round(track.conf, 3),
         "class": getattr(track, "label", "drone"),
     }
+    if range_m is not None:
+        out["range_m"] = round(range_m, 1)
+    return out
 
 
 def build_visual(
