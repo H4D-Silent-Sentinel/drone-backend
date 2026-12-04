@@ -109,6 +109,18 @@ Run it: `python -m on_drone.main --backend mavlink --device /dev/ttyTHS1 --baud 
 
 Yaw assist needs a 2-position switch on a spare channel, mapped with `MavlinkConfig.rc_map["assist"] = <channel>`. Because GUIDED ignores the radio sticks, the pilot's sticks reach the motors through the Jetson in assist (RC_CHANNELS streamed at 50 Hz). Flipping the mode switch out of GUIDED still takes the aircraft back in the FC at once. ArduPilot's convention is assumed (pitch stick forward lowers the PWM); set `pitch_forward_low=False` if your radio is the other way.
 
+**Simulator with your own Tango.** Build ArduPilot's simulator once (macOS or Linux):
+
+```sh
+git clone --depth 1 --branch Copter-4.7.3 --recurse-submodules --shallow-submodules https://github.com/ArduPilot/ardupilot.git ~/ardupilot
+python3 -m venv .venv-sim && .venv-sim/bin/pip install "empy==3.3.4" future pexpect dronecan lxml pymavlink pygame-ce
+cd ~/ardupilot && ../path/to/.venv-sim/bin/python ./waf configure --board sitl && ../path/to/.venv-sim/bin/python ./waf copter
+```
+
+Then `python scripts/sitl/fly.py` (add `--chaser` for the chaser) and, in another terminal, `tango sitl` from the tango repo. The Tango's sticks and switches reach the simulated flight controller exactly as the real receiver would deliver them: fly it in LOITER/ALT_HOLD, flip to GUIDED to hand it to the chaser, push a stick to take it back. Arm with throttle down and yaw right for 2 s. The simulated GPS takes about 45 s to get a fix; until then fly in ALT_HOLD (switch middle), since LOITER and GUIDED need a position. Checked with a scripted pilot through `tango sitl`: stick arming, throttle climb, the three switch positions, and pitch forward flying forward.
+
+ArduPilot Copter-4.7.3 does not link on current macOS (Apple's linker rejects the unaligned pointers in the packed `AP_FWVersion`, and the old `-ld_classic` linker is gone). For a SITL build, drop `PACKED` from `class PACKED AP_FWVersion` in `libraries/AP_Common/AP_FWVersion.h` when `CONFIG_HAL_BOARD == HAL_BOARD_SITL`; real flight-controller builds are unaffected.
+
 Practise without hardware: `scripts/sitl/takeover_test.py` runs ArduPilot's simulator with a simulated Tango, takes off, starts the chaser, and checks each row above, the kill switch included.
 
 ## Vision path
