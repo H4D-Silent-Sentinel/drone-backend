@@ -105,7 +105,7 @@ What happens:
 
 The Jetson never arms the aircraft and never switches it into GUIDED. Its setpoints are body-frame velocities: pitch = forward, roll = right, throttle = climb (signed), yaw = turn rate; limits in `MavlinkConfig` (5 m/s, 2 m/s climb, 60°/s by default).
 
-Run it: `python -m on_drone.main --backend mavlink --device /dev/ttyTHS1 --baud 921600` on the Jetson (use the UART and baud you wired), or `--device tcp:127.0.0.1:5762` against ArduPilot's simulator.
+Run it: `python -m on_drone.main --backend mavlink --device /dev/ttyTHS1 --baud 921600 --source 0` on the Jetson (use the UART and baud you wired, and the camera index), or `--device tcp:127.0.0.1:5762` against ArduPilot's simulator. With a camera (`--source N`, a video file, or `app`), the pursuer flies on what YOLO sees (see "Vision path"); `--sim` flies a simulated target instead.
 
 Yaw assist needs a 2-position switch on a spare channel, mapped with `MavlinkConfig.rc_map["assist"] = <channel>`. Because GUIDED ignores the radio sticks, the pilot's sticks reach the motors through the Jetson in assist (RC_CHANNELS streamed at 50 Hz). Flipping the mode switch out of GUIDED still takes the aircraft back in the FC at once. ArduPilot's convention is assumed (pitch stick forward lowers the PWM); set `pitch_forward_low=False` if your radio is the other way.
 
@@ -115,8 +115,14 @@ Practise without hardware: `scripts/sitl/takeover_test.py` runs ArduPilot's simu
 
 On the Jetson:
 
-1. Run YOLO + ByteTrack with the weights in this checkout.
-2. Select target track ID (operator cue from ROAREE, or highest-conf drone class).
+1. Run YOLO + ByteTrack with the weights in this checkout (`--weights` to pick; default the newest in `runs/train`).
+2. Lock a target (`on_drone/target_lock.py`). A lock starts only on a detection the VLM verifier has **confirmed**. Once locked, the same track ID is kept while it is visible, even while the verifier re-reviews it (`pending` when the box grows as the chaser closes in), until it is rejected or out of view for 1 s. While the locked drone is briefly hidden, nothing else is picked and the pursuer coasts. `--no-verify` (bench only, no VLM) locks instead on a YOLO track held for 8 frames in a row at confidence ≥ 0.65. At 5 frames ≥ 0.5 a close seagull got locked on the test clips; drone tracks sit at 0.75–0.90.
+
+   The control loop (`on_drone/flight_loop.py`) runs on its own 30 Hz clock, not YOLO's frame rate. Each new frame updates pursuit. Between frames the last setpoint is repeated. If frames stop for 0.5 s it is treated as no target: coast, then hand back. Mode checks (switch, breakout, link) run every tick even if vision stalls. With the switch high but nothing locked, it stays manual (`no_track`) rather than taking the aircraft to hover.
+
+   Tested on recorded clips with the v4 weights (CPU, ~9 fps), in the full program with a simulated Tango: locked onto the drone in `dut__video01` and every yaw command pointed toward it; no lock on `negatives__seagulls_close`; with the VLM check on, a "drone" verdict locks and flies and a "bird" verdict never flies. Replay a clip: `python -m on_drone.main --source path/to/clip.mp4 [--no-verify]`, then watch `http://127.0.0.1:8090/state.json`.
+
+   ROAREE's cue `track_id` is a fused C2 track, not a camera track ID, so it is not used to pick the camera target.
 3. Work out where the target is, in physical units (`on_drone/control/pursuit.py`):
 
 ```

@@ -71,6 +71,7 @@ class ModeManager:
         self._lost_track_since: float | None = None
         self._latched = False
         self._engaged_throttle: float | None = None
+        self._had_track = False  # a target was seen since autonomy engaged
         self.reason = "boot_manual"
 
     def update(self, inputs: ModeInputs) -> FlightMode:
@@ -106,7 +107,10 @@ class ModeManager:
             self._engaged_throttle = inputs.throttle
         if inputs.has_track:
             self._lost_track_since = None
+            self._had_track = True
             return self._set(FlightMode.AUTONOMOUS, "tracking")
+        if not self._had_track:  # nothing to follow yet: don't take the aircraft just to hover
+            return self._manual("lost_track" if self.reason == "lost_track" else "no_track")
 
         now = self.clock()
         if self._lost_track_since is None:
@@ -131,6 +135,7 @@ class ModeManager:
 
     def _manual(self, reason: str) -> FlightMode:
         self._engaged_throttle = None
+        self._had_track = False
         if reason != "lost_track":
             self._lost_track_since = None
         return self._set(FlightMode.MANUAL, reason)
