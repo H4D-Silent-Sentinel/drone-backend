@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chaser view</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --text:#e6e8eb; --muted:#9aa3ad; --ok:#3fb96b; --warn:#f0a020; --bad:#e5484d; --accent:#4c9aff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; font-weight:600; margin:0; }
+  header .sub { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1.25fr); gap:12px; padding:12px 16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px; min-width:0; }
+  .panel h2 { font-size:13px; font-weight:600; color:var(--muted); margin:0 0 8px; }
+  canvas { display:block; width:100%; border-radius:6px; }
+  #cam { aspect-ratio:16/9; background:#000; }
+  #map { aspect-ratio:1/1; background:#11141a; }
+  .stats { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:8px; margin-top:10px; }
+  .stat { background:#11141a; border-radius:8px; padding:8px 10px; }
+  .stat .k { color:var(--muted); font-size:12px; }
+  .stat .v { font-size:16px; font-weight:600; font-variant-numeric: tabular-nums; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .pill.ok { background:rgba(63,185,107,.18); color:var(--ok); }
+  .pill.warn { background:rgba(240,160,32,.18); color:var(--warn); }
+  .pill.bad { background:rgba(229,72,77,.18); color:var(--bad); }
+  .pill.idle { background:rgba(154,163,173,.15); color:var(--muted); }
+  .controls { display:flex; align-items:center; gap:10px; padding:0 16px 14px; }
+  .controls input[type=range] { flex:1; }
+  button, select { background:#222733; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  .legend { display:flex; flex-wrap:wrap; gap:12px; color:var(--muted); font-size:12px; margin-top:8px; }
+  .legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; background:var(--c); }
+  #note { color:var(--muted); font-size:12px; margin-top:6px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Chaser view</h1>
+  <span class="sub" id="subtitle"></span>
+</header>
+<main>
+  <section class="panel">
+    <h2>From above</h2>
+    <canvas id="map" width="900" height="900"></canvas>
+    <div class="legend">
+      <span style="--c:#4c9aff">chaser and its camera</span>
+      <span style="--c:#e5484d">target drone</span>
+      <span style="--c:#b48cf2">bird</span>
+      <span style="--c:#f0a020">ROAREE cue</span>
+      <span style="--c:#5b6472">buildings (darker = taller)</span>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Chaser camera</h2>
+    <canvas id="cam" width="1280" height="720"></canvas>
+    <div class="stats">
+      <div class="stat"><div class="k">Mode</div><div class="v" id="s-mode">—</div></div>
+      <div class="stat"><div class="k">Lock</div><div class="v" id="s-lock">—</div></div>
+      <div class="stat"><div class="k">Range (est / true)</div><div class="v" id="s-range">—</div></div>
+      <div class="stat"><div class="k">Height / speed</div><div class="v" id="s-alt">—</div></div>
+    </div>
+    <div id="note"></div>
+  </section>
+</main>
+<div class="controls" id="controls">
+  <button id="play">Pause</button>
+  <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  <input type="range" id="scrub" min="0" max="0" step="1" value="0">
+  <span id="clock" style="font-variant-numeric:tabular-nums;min-width:90px;text-align:right">0.0 s</span>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const DATA = __DATA__;
+const LIVE = DATA.live === true;
+const W = DATA.world;
+document.getElementById('title').textContent = DATA.title || 'Chaser view';
+document.getElementById('subtitle').textContent = DATA.subtitle || '';
+if (LIVE) document.getElementById('controls').style.display = 'none';
+
+// ---------- 3D chase-camera view ----------
+const camCanvas = document.getElementById('cam');
+const renderer = new THREE.WebGLRenderer({ canvas: camCanvas, antialias: true });
+renderer.setSize(camCanvas.width, camCanvas.height, false);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc3e6);
+scene.fog = new THREE.Fog(0x9cc3e6, 250, 900);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(200, 400, 100); scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x6f7a68 }));
+ground.rotation.x = -Math.PI / 2; scene.add(ground);
+const toThree = (e, n, u) => new THREE.Vector3(e, u, -n);
+const maxH = Math.max(1, ...W.buildings.map(b => b[4]));
+for (const [x0, y0, x1, y1, h] of W.buildings) {
+  const shade = 0.62 - 0.28 * (h / maxH);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h, y1 - y0),
+    new THREE.MeshLambertMaterial({ color: new THREE.Color(shade, shade + 0.02, shade + 0.05) }));
+  m.position.copy(toThree((x0 + x1) / 2, (y0 + y1) / 2, h / 2)); scene.add(m);
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x2b3038 }));
+  edges.position.copy(m.position); scene.add(edges);
+}
+function quad(size, color) {   // a small X-frame quad with four rotor discs, real size in meters
+  const g = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ color });
+  const arm = new THREE.BoxGeometry(size, size * 0.06, size * 0.08);
+  const a1 = new THREE.Mesh(arm, mat); a1.rotation.y = Math.PI / 4; g.add(a1);
+  const a2 = new THREE.Mesh(arm, mat); a2.rotation.y = -Math.PI / 4; g.add(a2);
+  g.add(new THREE.Mesh(new THREE.BoxGeometry(size * 0.28, size * 0.14, size * 0.28), mat));
+  const disc = new THREE.CylinderGeometry(size * 0.2, size * 0.2, size * 0.02, 16);
+  const dmat = new THREE.MeshLambertMaterial({ color: 0x222222, transparent: true, opacity: 0.6 });
+  for (const s of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const d = new THREE.Mesh(disc, dmat); d.position.set(s[0] * size * 0.35, size * 0.05, s[1] * size * 0.35); g.add(d);
+  }
+  return g;
+}
+const targetMesh = quad(W.target_size || 0.35, 0x1b1b1b); scene.add(targetMesh);
+const birdMesh = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 8), new THREE.MeshLambertMaterial({ color: 0x5a4a3a })); scene.add(birdMesh);
+const cam = new THREE.PerspectiveCamera(50, camCanvas.width / camCanvas.height, 0.2, 2000);
+cam.rotation.order = 'YXZ';
+const hfov = W.hfov_deg || 78, tilt = W.tilt_deg || 0;
+cam.fov = 2 * Math.atan(Math.tan(hfov * Math.PI / 360) * camCanvas.height / camCanvas.width) * 180 / Math.PI;
+cam.updateProjectionMatrix();
+
+// ---------- top-down map ----------
+const map = document.getElementById('map'), mctx = map.getContext('2d');
+const xs = W.buildings.flatMap(b => [b[0], b[2]]), ys = W.buildings.flatMap(b => [b[1], b[3]]);
+const pad = 60;
+let bx0 = Math.min(...xs) - pad, bx1 = Math.max(...xs) + pad, by0 = Math.min(...ys) - pad, by1 = Math.max(...ys) + pad;
+function fitTo(points) {
+  for (const p of points) { bx0 = Math.min(bx0, p[0] - 20); bx1 = Math.max(bx1, p[0] + 20); by0 = Math.min(by0, p[1] - 20); by1 = Math.max(by1, p[1] + 20); }
+}
+if (!LIVE) fitTo(DATA.frames.flatMap(f => [f.chaser, f.target]));
+function mx(e) { const s = Math.min(map.width / (bx1 - bx0), map.height / (by1 - by0)); return (e - bx0) * s + (map.width - (bx1 - bx0) * s) / 2; }
+function my(n) { const s = Math.min(map.width / (bx1 - bx0), map.height / (by1 - by0)); return map.height - ((n - by0) * s + (map.height - (by1 - by0) * s) / 2); }
+function msc() { return Math.min(map.width / (bx1 - bx0), map.height / (by1 - by0)); }
+const trail = { chaser: [], target: [] };
+
+function drawMap(f) {
+  mctx.fillStyle = '#11141a'; mctx.fillRect(0, 0, map.width, map.height);
+  for (const [x0, y0, x1, y1, h] of W.buildings) {
+    const k = 0.42 - 0.22 * (h / maxH);
+    mctx.fillStyle = `rgb(${Math.round(255 * k)},${Math.round(255 * (k + 0.02))},${Math.round(255 * (k + 0.06))})`;
+    mctx.fillRect(mx(x0), my(y1), mx(x1) - mx(x0), my(y0) - my(y1));
+    mctx.fillStyle = '#9aa3ad'; mctx.font = '18px sans-serif'; mctx.textAlign = 'center';
+    mctx.fillText(Math.round(h) + ' m', (mx(x0) + mx(x1)) / 2, (my(y0) + my(y1)) / 2 + 6);
+  }
+  const line = (pts, color) => { if (pts.length < 2) return; mctx.strokeStyle = color; mctx.lineWidth = 2; mctx.beginPath();
+    pts.forEach((p, i) => i ? mctx.lineTo(mx(p[0]), my(p[1])) : mctx.moveTo(mx(p[0]), my(p[1]))); mctx.stroke(); };
+  line(trail.target, 'rgba(229,72,77,.45)'); line(trail.chaser, 'rgba(76,154,255,.45)');
+  const c = f.chaser, h = c[3] * Math.PI / 180, half = hfov * Math.PI / 360, reach = 120;
+  const lockColor = f.lock === 'target' ? 'rgba(63,185,107,.22)' : f.lock === 'bird' ? 'rgba(229,72,77,.25)' : 'rgba(76,154,255,.14)';
+  mctx.fillStyle = lockColor; mctx.beginPath(); mctx.moveTo(mx(c[0]), my(c[1]));
+  mctx.lineTo(mx(c[0] + reach * Math.sin(h - half)), my(c[1] + reach * Math.cos(h - half)));
+  mctx.lineTo(mx(c[0] + reach * Math.sin(h + half)), my(c[1] + reach * Math.cos(h + half))); mctx.closePath(); mctx.fill();
+  if (f.cue) { mctx.strokeStyle = '#f0a020'; mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(mx(f.cue[0]), my(f.cue[1]), Math.max(6, 6 * msc()), 0, 7); mctx.stroke(); }
+  if (f.bird) { mctx.fillStyle = '#b48cf2'; mctx.beginPath(); mctx.arc(mx(f.bird[0]), my(f.bird[1]), 6, 0, 7); mctx.fill(); }
+  mctx.fillStyle = f.visible ? '#e5484d' : 'rgba(229,72,77,.45)'; mctx.beginPath(); mctx.arc(mx(f.target[0]), my(f.target[1]), 8, 0, 7); mctx.fill();
+  if (!f.visible) { mctx.strokeStyle = '#e5484d'; mctx.setLineDash([4, 4]); mctx.beginPath(); mctx.arc(mx(f.target[0]), my(f.target[1]), 14, 0, 7); mctx.stroke(); mctx.setLineDash([]); }
+  mctx.save(); mctx.translate(mx(c[0]), my(c[1])); mctx.rotate(h); mctx.fillStyle = f.inside ? '#e5484d' : '#4c9aff';
+  mctx.beginPath(); mctx.moveTo(0, -14); mctx.lineTo(9, 10); mctx.lineTo(0, 5); mctx.lineTo(-9, 10); mctx.closePath(); mctx.fill(); mctx.restore();
+  mctx.fillStyle = '#9aa3ad'; mctx.font = '18px sans-serif'; mctx.textAlign = 'left';
+  mctx.fillText(`chaser ${c[2].toFixed(0)} m up · target ${f.target[2].toFixed(0)} m up`, 14, map.height - 14);
+}
+
+function drawCam(f) {
+  const c = f.chaser;
+  cam.position.copy(toThree(c[0], c[1], c[2]));
+  cam.rotation.set((c[4] + tilt) * Math.PI / 180, -c[3] * Math.PI / 180, -c[5] * Math.PI / 180);
+  targetMesh.position.copy(toThree(...f.target));
+  targetMesh.rotation.y = (f.t * 0.7) % (2 * Math.PI);
+  if (f.bird) { birdMesh.visible = true; birdMesh.position.copy(toThree(...f.bird)); } else birdMesh.visible = false;
+  renderer.render(scene, cam);
+}
+
+function drawOverlay(f) {   // box where YOLO sees the target, colored by lock state
+  const gl = camCanvas; const v = toThree(...f.target).project(cam);
+  const ctx2 = hud.getContext('2d'); ctx2.clearRect(0, 0, hud.width, hud.height);
+  if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) return;
+  const x = (v.x + 1) / 2 * hud.width, y = (1 - v.y) / 2 * hud.height;
+  const dist = Math.hypot(f.target[0] - f.chaser[0], f.target[1] - f.chaser[1], f.target[2] - f.chaser[2]);
+  const f_px = (hud.width / 2) / Math.tan(hfov * Math.PI / 360);
+  const s = Math.max(10, f_px * (W.target_size || 0.35) / dist + 10);
+  ctx2.lineWidth = 3;
+  ctx2.strokeStyle = f.lock === 'target' ? '#3fb96b' : (f.visible ? '#f0a020' : 'rgba(255,255,255,.5)');
+  if (!f.visible) ctx2.setLineDash([8, 6]);
+  ctx2.strokeRect(x - s / 2, y - s / 2, s, s); ctx2.setLineDash([]);
+  ctx2.fillStyle = ctx2.strokeStyle; ctx2.font = '22px sans-serif';
+  ctx2.fillText(f.lock === 'target' ? `LOCKED${f.lock_by ? ' (' + f.lock_by + ')' : ''}` : (f.visible ? 'in view' : 'hidden'), x - s / 2, y - s / 2 - 8);
+}
+const hud = document.createElement('canvas'); hud.width = camCanvas.width; hud.height = camCanvas.height;
+hud.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none';
+camCanvas.parentNode.style.position = 'relative';
+const wrap = document.createElement('div'); wrap.style.position = 'relative';
+camCanvas.parentNode.insertBefore(wrap, camCanvas); wrap.appendChild(camCanvas); wrap.appendChild(hud);
+
+function pill(text, kind) { return `<span class="pill ${kind}">${text}</span>`; }
+function drawStats(f) {
+  const modeKind = f.mode === 'autonomous' ? 'ok' : f.mode === 'assist' ? 'warn' : 'idle';
+  document.getElementById('s-mode').innerHTML = pill(f.mode || '—', modeKind) + `<div style="font-size:12px;color:#9aa3ad;font-weight:400">${(f.reason || '').replace(/_/g, ' ')}</div>`;
+  document.getElementById('s-lock').innerHTML = f.lock === 'target' ? pill('on target', 'ok') : f.lock === 'bird' ? pill('on the bird', 'bad') : pill(f.visible ? 'in view, no lock' : 'not in view', f.visible ? 'warn' : 'idle');
+  const tr = Math.hypot(f.target[0] - f.chaser[0], f.target[1] - f.chaser[1], f.target[2] - f.chaser[2]);
+  document.getElementById('s-range').textContent = `${f.range_est == null ? '—' : f.range_est.toFixed(0)} / ${tr.toFixed(0)} m`;
+  document.getElementById('s-alt').textContent = `${f.chaser[2].toFixed(0)} m · ${(f.speed || 0).toFixed(1)} m/s`;
+  document.getElementById('note').textContent = [f.inside ? 'INSIDE A BUILDING (the sim lets it pass through)' : '', f.routing ? 'routing around a block' : '',
+    f.source === 'cue' ? 'flying on the ROAREE cue' : '', f.stale ? 'SIMULATOR NOT RESPONDING' : ''].filter(Boolean).join(' · ');
+}
+
+function show(f, addTrail) {
+  if (addTrail) { trail.chaser.push(f.chaser); trail.target.push(f.target); if (trail.chaser.length > 600) { trail.chaser.shift(); trail.target.shift(); } }
+  drawMap(f); drawCam(f); drawOverlay(f); drawStats(f);
+  document.getElementById('clock').textContent = f.t.toFixed(1) + ' s';
+}
+
+if (LIVE) {
+  async function poll() {
+    try {
+      const f = await (await fetch('/state.json', { cache: 'no-store' })).json();
+      if (f && f.chaser) { fitTo([f.chaser, f.target]); show(f, true); }
+    } catch (e) { document.getElementById('note').textContent = 'waiting for the simulator…'; }
+    setTimeout(poll, 100);
+  }
+  poll();
+} else {
+  const frames = DATA.frames, scrub = document.getElementById('scrub');
+  scrub.max = frames.length - 1;
+  let i = 0, playing = true, last = performance.now(), acc = 0;
+  const dt = DATA.frame_dt || 0.1;
+  const rebuild = (to) => { trail.chaser = []; trail.target = []; for (let k = Math.max(0, to - 600); k <= to; k++) { trail.chaser.push(frames[k].chaser); trail.target.push(frames[k].target); } };
+  scrub.oninput = () => { i = +scrub.value; rebuild(i); show(frames[i], false); };
+  document.getElementById('play').onclick = (e) => { playing = !playing; e.target.textContent = playing ? 'Pause' : 'Play'; last = performance.now(); };
+  function tick(now) {
+    if (playing) {
+      acc += (now - last) / 1000 * +document.getElementById('speed').value;
+      while (acc >= dt && i < frames.length - 1) { acc -= dt; i++; trail.chaser.push(frames[i].chaser); trail.target.push(frames[i].target); if (trail.chaser.length > 600) { trail.chaser.shift(); trail.target.shift(); } }
+      scrub.value = i; show(frames[i], false);
+      if (i >= frames.length - 1) { playing = false; document.getElementById('play').textContent = 'Play'; i = 0; rebuild(0); }
+    }
+    last = now; requestAnimationFrame(tick);
+  }
+  show(frames[0], true); requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

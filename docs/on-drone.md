@@ -221,6 +221,33 @@ focal_px  = (frame_w/2) / tan(hfov/2)
 
 The operator dashboard stays on the ground. Live pursuit inference does not depend on the laptop.
 
+### Watching it
+
+Two browser views share one page (`on_drone/sim/viewer.html`): a top-down map of the
+blocks (heights labelled), trails and the camera's field of view, next to what the
+chaser's camera sees (3D, the target drawn at its real 0.35 m size, lock box on top).
+
+```bash
+# replay one closed-loop run (scenario numbers follow the table above)
+python -m on_drone.sim.closed_loop --view sim_out/replay.html --scenario 4 --seconds 120
+
+# live: fly ArduPilot's simulator with the Tango and watch it in the same city
+python scripts/sitl/fly.py        # terminal 1
+tango sitl                        # terminal 2
+python scripts/sitl/view.py       # terminal 3, then open http://127.0.0.1:8095
+```
+
+In the live view the buildings and the target are visual only: ArduPilot's physics does
+not know about them, so the page flags when you fly through a block.
+
+Chase-angle note from the replays: flying forward pitches the nose down (about 2° per m/s
+in the sim, more on a real 5-inch quad), and a fixed camera pitches with it, so a target
+at the same height rides high in the frame. With the 78° lens it stays in frame up to
+12 m/s, and tilting the camera up 10 to 20° costs nothing in the sim (in view 92% at 0,
+10 and 20°, 86% at 30°). A 10 to 15° up-tilt keeps the target off the frame edge at full
+speed, where lens distortion is worst; set it with `--camera-tilt` so the range and
+height maths account for it.
+
 ## Acoustic + RF on the drone
 
 - **Acoustic**: optional onboard mic pipeline for close-range confirmation. Field-node LoRa network remains in `sentinel`; do not duplicate node firmware here.
