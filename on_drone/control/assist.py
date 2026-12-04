@@ -47,8 +47,8 @@ def deadzone(value: float, dz: float) -> float:
     return mag if value > 0 else -mag
 
 
-def assist_command(pilot: PilotSticks, pursuit: PursuitController, track: TrackObservation | None,
-                   dt: float, cfg: AssistConfig | None = None) -> StickCommand:
+def assist_command(pilot: PilotSticks, pursuit: PursuitController, track, dt: float,
+                   cfg: AssistConfig | None = None, attitude=None) -> StickCommand:
     """One tick of yaw assist. Sets `pursuit.yaw_by` to "assist" or "pilot"."""
     cfg = cfg or AssistConfig()
     pc = pursuit.cfg
@@ -58,7 +58,7 @@ def assist_command(pilot: PilotSticks, pursuit: PursuitController, track: TrackO
     pilot_yaw = deadzone(pilot.yaw, cfg.deadzone)
 
     pursuit.last_fwd_mps = pitch * pc.max_speed_mps  # our real forward speed, for its range-rate estimate
-    pursuit.step(track, dt)  # keeps bearing / range estimates and its own yaw demand current
+    pursuit.step(track, dt, attitude)  # keeps bearing / range estimates and its own yaw demand current
     has_target = pursuit.bearing.x is not None
     if abs(pilot.yaw) >= cfg.yaw_override or not has_target:
         yaw, pursuit.yaw_by = pilot_yaw, "pilot"

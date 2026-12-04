@@ -7,7 +7,8 @@ import time
 
 from on_drone.control.pursuit import CameraModel, PursuitConfig, PursuitController, TrackObservation
 from on_drone.fc_interface.base import create_backend
-from on_drone.flight_loop import FlightLoop, fc_mode, mode_inputs, pilot_input, pilot_standoff  # noqa: F401
+from on_drone.flight_loop import (FlightLoop, SafetyLimits, fc_mode, mode_inputs, pilot_input,  # noqa: F401
+                                  pilot_standoff)
 from on_drone.modes.manager import ModeManager
 from on_drone.sim_track import FRAME_H, FRAME_W, simulated_track
 from on_drone.telemetry.roaree_link import RoareeEndpoints, RoareeLink
@@ -52,13 +53,26 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--hfov", type=float, default=78.0, help="chaser camera horizontal field of view, deg")
     g.add_argument("--camera-tilt", type=float, default=0.0, help="camera pitched up (+) / down (-), deg")
     g.add_argument("--height-offset", type=float, default=0.0, help="hold this far above the target, m")
+    g.add_argument("--max-speed", type=float, default=5.0,
+                   help="top horizontal speed, m/s; must beat the target's speed to keep up (sim: 7 m/s target, 12)")
+    s = p.add_argument_group("safety (on top of the flight controller's own fence)")
+    s.add_argument("--fence-radius", type=float, help="don't fly beyond this distance from home, m")
+    s.add_argument("--alt-min", type=float, help="don't sink below this height above home, m")
+    s.add_argument("--alt-max", type=float, help="don't climb above this height above home, m")
+    s.add_argument("--search-alt", type=float, help="while flying on a ROAREE cue (target not in view), climb to "
+                   "at least this height above home, e.g. above the rooftops")
+    s.add_argument("--obstacles", help="known buildings for virtual walls (JSON: origin + boxes); see "
+                   "on_drone.flight_loop.load_obstacles")
+    s.add_argument("--alt-offset", type=float, default=0.0,
+                   help="home's height above ROAREE's site ground (launching from a roof), m")
     return p.parse_args()
 
 
 def pursuit_config(args) -> PursuitConfig:
     return PursuitConfig(camera=CameraModel(hfov_deg=args.hfov, tilt_deg=args.camera_tilt),
                          target_span_m=args.target_size, standoff_m=args.standoff,
-                         min_range_m=args.min_range, height_offset_m=args.height_offset)
+                         min_range_m=args.min_range, height_offset_m=args.height_offset,
+                         max_speed_mps=args.max_speed)
 
 
 def observation(track: VisionTrack, frame_w: float = FRAME_W, frame_h: float = FRAME_H) -> TrackObservation:
@@ -69,16 +83,24 @@ def observation(track: VisionTrack, frame_w: float = FRAME_W, frame_h: float = F
 
 
 def build_loop(args, log=print) -> FlightLoop:
-    fc = create_backend(args.backend, **({"device": args.device, "baud": args.baud}
-                                         if args.backend == "mavlink" else {}))
+    kwargs = {}
+    if args.backend == "mavlink":
+        from on_drone.fc_interface.mavlink import MavlinkConfig
+        kwargs = {"device": args.device, "baud": args.baud, "config": MavlinkConfig(max_speed_mps=args.max_speed)}
+    fc = create_backend(args.backend, **kwargs)
     fc.connect()
     operator = args.operator or ("127.0.0.1:47010" if args.sim else None)
     link = None
     if operator and not args.no_telemetry:
         host, port = parse_operator(operator)
-        link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
-                          listen=False)
-        log(f"sending tracks and mode to {host}:{port}")
+        try:  # listen for ROAREE's cues on 47011 too
+            link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
+                              listen=not args.sim)
+            log(f"sending tracks and mode to {host}:{port}" + ("" if args.sim else "; listening for cues on udp/47011"))
+        except OSError as e:
+            link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
+                              listen=False)
+            log(f"cue port unavailable ({e}); sending only, no ROAREE cues")
     tango, bench_autonomous = None, args.autonomous or args.sim
     if not args.no_tango_link:
         try:
@@ -90,9 +112,16 @@ def build_loop(args, log=print) -> FlightLoop:
             log(f"tango fly link unavailable ({e}); autonomy disabled")
     else:
         log(f"no tango fly override link (--no-tango-link): switch fixed to {bench_autonomous}, deflection 0.0")
+    limits = SafetyLimits(fence_radius_m=args.fence_radius, alt_min_m=args.alt_min, alt_max_m=args.alt_max,
+                          search_alt_m=args.search_alt)
+    if args.obstacles:
+        from on_drone.flight_loop import load_obstacles
+        limits.obstacle_origin, limits.obstacles = load_obstacles(args.obstacles)
+        log(f"virtual walls: {len(limits.obstacles)} buildings")
     return FlightLoop(fc, PursuitController(pursuit_config(args)), ModeManager(), tango, link,
                       bench_autonomous=bench_autonomous, standoff_min=args.standoff_min,
-                      standoff_max=args.standoff_max, log=log)
+                      standoff_max=args.standoff_max, log=log, limits=limits, alt_offset_m=args.alt_offset,
+                      max_speed_mps=args.max_speed)
 
 
 def run_sim(loop: FlightLoop, rate: float) -> None:

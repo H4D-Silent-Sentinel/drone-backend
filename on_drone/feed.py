@@ -68,11 +68,14 @@ def _range(t, frame_w: int, frame_h: int, pursuit: PursuitController) -> float |
     return None if rng is None else round(rng, 1)
 
 
-def _weights() -> str:
+def _weights(pt_only: bool = False) -> str:
+    """Newest trained weights; a TensorRT engine next to them (scripts/jetson/export_tensorrt.py)
+    is preferred, since it runs several times faster on the Jetson's GPU."""
     for rel in ("runs/train/dut_v4_n960/weights/best.pt", "runs/train/dut_v3_n960/weights/best.pt", "yolo11n.pt"):
         path = ROOT / rel
         if path.exists():
-            return str(path)
+            engine = path.with_suffix(".engine")
+            return str(engine) if engine.exists() and not pt_only else str(path)
     return "yolo11n.pt"
 
 
@@ -148,6 +151,8 @@ class Feed:
             self.ensure_vlm()
             verifier = DroneVerifier()
         lock = self.lock or TargetLock(require_verified=self.verify)
+        if verifier is not None:
+            lock.recheck = verifier.recheck  # one rejection on a locked drone: look again at once
         model = YOLO(self.weights or _weights())
         pursuit = PursuitController()  # display-only suggestions when there is no flight loop
         cap = None
@@ -199,7 +204,10 @@ class Feed:
             else:
                 for target in targets:
                     target["verification"] = {"status": "unverified", "error": "VLM check off (--no-verify)"}
-            locked = lock.update(targets, now)
+            cue_match = None
+            if self.flight is not None:
+                cue_match = lambda t, w=w, h=h: self.flight.cue_match(t, w, h)  # noqa: E731
+            locked = lock.update(targets, now, cue_match=cue_match)
             if self.flight is not None:
                 obs = None
                 if locked is not None:
@@ -207,7 +215,7 @@ class Feed:
                     obs = TrackObservation(x1=x1, y1=y1, x2=x2, y2=y2, frame_w=w, frame_h=h,
                                            conf=float(locked.get("conf") or 0), track_id=locked.get("id"))
                 self.flight.offer(obs, locked, now)
-                pursuit_state = {**self.flight.state(), "locked_id": lock.locked_id,
+                pursuit_state = {**self.flight.state(), "locked_id": lock.locked_id, "lock_by": lock.reason,
                                  "bbox": None if locked is None else [round(locked["box"][0] / w, 4),
                                                                        round(locked["box"][1] / h, 4),
                                                                        round((locked["box"][2] - locked["box"][0]) / w, 4),

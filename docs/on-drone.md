@@ -122,7 +122,50 @@ On the Jetson:
 
    Tested on recorded clips with the v4 weights (CPU, ~9 fps), in the full program with a simulated Tango: locked onto the drone in `dut__video01` and every yaw command pointed toward it; no lock on `negatives__seagulls_close`; with the VLM check on, a "drone" verdict locks and flies and a "bird" verdict never flies. Replay a clip: `python -m on_drone.main --source path/to/clip.mp4 [--no-verify]`, then watch `http://127.0.0.1:8090/state.json`.
 
-   ROAREE's cue `track_id` is a fused C2 track, not a camera track ID, so it is not used to pick the camera target.
+   The VLM is one vote, not the judge. A lock starts on a steady YOLO track plus one independent check: the VLM confirming it, *or* a ROAREE cue putting a drone where the box is. The cue route is for boxes under 12 px, which the VLM cannot review; at a 640-px frame and 78° camera, a 0.35 m drone is under 12 px beyond ~11 m. Keeping a lock is lenient: one "not a drone" verdict holds the lock and asks the VLM to look again at once, and only a second rejection in a row drops it. A rejection while a cue still puts a drone on the track does not count. Rejected tracks YOLO still rates ≥ 0.6 are re-reviewed every 4 s.
+
+## Base sensors: hand-off and fallback
+
+The pursuer listens for ROAREE's cues (UDP 47011; start with `--operator HOST` so ROAREE learns the drone and sends them). With its own GPS and heading from the FC (`GLOBAL_POSITION_INT`, `ATTITUDE`), each cue becomes a bearing, elevation and range from the drone, and the same control laws fly on it (`on_drone/flight_loop.py`, `on_drone/cues.py`):
+
+- **Hand-off:** nothing locked yet, a fresh cue → fly toward it (`following_cue`) until the camera locks.
+- **Fallback:** lock lost behind a building → keep after the cue and look where the camera should pick it back up, instead of hovering after 2 s.
+- **Which cue:** the one matched to the camera lock (same bearing within the cue's uncertainty), else the one the operator selected in ROAREE (`"selected": true`, sent by ROAREE for its selected drone), else the nearest. A cue is fresh while time since it arrived plus the age of its sensor data is ≤ 3 s; its position is projected forward by its velocity.
+- **Target size:** whenever a camera box and a cue range coincide, the pursuer learns the target's real size, so camera range stays right afterwards. The YOLO model has one class (`drone`), so the size cannot come from the label.
+- **Camera tilt:** the camera tilts with the airframe, so camera angles are corrected with the FC's pitch and roll.
+- The pursuer's own position and the corrected bearing now go out in its `visual` reports. Before this, ROAREE rejected every chaser report ("no position for sensor").
+
+Altitudes: the drone's height is above home, the cue's is in the site frame. Launching from a roof, pass `--alt-offset` (home's height above the site ground).
+
+## Safety limits and buildings
+
+On top of the FC's own fence (set `FENCE_ENABLE=1`, `FENCE_TYPE` circle + altitude, `FENCE_RADIUS`, `FENCE_ALT_MAX`, `FENCE_ACTION=RTL` in Mission Planner), every companion command passes through `SafetyLimits`:
+
+| Option | Effect |
+|---|---|
+| `--fence-radius M` | no velocity outward past (radius − 10 m) from home; pushed back in beyond it |
+| `--alt-min M` / `--alt-max M` | never sinks below / climbs above |
+| `--search-alt M` | while flying on a cue (target not in view), climb to at least this, e.g. above the rooftops |
+| `--obstacles FILE` | known buildings (`{"origin": [lat, lon], "boxes": [[x0, y0, x1, y1, height], ...]}`, meters east/north): the part of any command heading into a nearby wall is removed so the drone slides along it, and when buildings hide the cue it follows the street route (A* at its height) instead of the straight line |
+
+With no position from the FC, the limits cannot be checked, so the companion hovers. Nothing on the drone *senses* obstacles: the walls are only as good as the building map (OpenStreetMap footprints, or a survey of the base).
+
+`--max-speed` must beat the target's speed. At the old 5 m/s default the simulated chaser never caught a 7 m/s target.
+
+## Closed-loop simulation
+
+`python -m on_drone.sim.closed_loop` flies the real FlightLoop, PursuitController, ModeManager and TargetLock in a simulated 5×5-block street grid. Buildings are 30–70 m tall. A target weaves through the streets at 25 m and 7 m/s, with a decoy bird. The camera is 1280×720, 78°, and buildings block it. YOLO and the VLM are simulated, including 15% false "not a drone" verdicts. Ground-sensor cues arrive every 0.5 s, 0.4 s late, ±4 m. Pursuer top speed is 12 m/s and the run lasts 150 s; numbers are averaged over 3 cities.
+
+| Scenario | In view | Locked | False lock | Wall hits |
+|---|---|---|---|---|
+| Camera only, starts 120 m behind | 1% | 0% | 0% | 0 |
+| Camera + ROAREE cues | 91% | 90% | 0% | 4 |
+| Hand-off from 250 m, cues | 68% | 68% | 0% | 12 |
+| Camera + cues + building map | 94% | 92% | 0% | 0 |
+| Hand-off + building map | 57% | 53% | 0% | 0 |
+| Hand-off, overwatch above rooftops (camera −40°, 45 m above, 60 m standoff) | 59% | 59% | 0% | 0 |
+
+Every time the target went behind a building while being followed, the camera had it again within 10 s in all but two cases. Turning tilt compensation off raised the average height error while locked from 0.09 m to 6.6 m. Told the target was 0.9 m, the pursuer learned 0.33–0.37 m (real 0.35). These are a simple kinematic model's numbers, not a flight test.
 3. Work out where the target is, in physical units (`on_drone/control/pursuit.py`):
 
 ```

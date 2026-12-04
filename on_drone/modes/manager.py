@@ -14,6 +14,9 @@ Takeover rules (the pilot always wins):
     A stick correction is never followed by a surprise re-engage;
   * on the bench path, losing tango fly latches the same way.
 
+A fresh ROAREE cue counts like a track ("following_cue"): the pursuer flies to where
+the base sensors put the drone, and keeps after it while it is hidden from the camera.
+
 Yaw assist (ASSIST): with the mode switch at autonomous (GUIDED) and the assist
 switch on, the pilot flies forward, sideways and climb through the companion
 while it keeps the camera turned onto the target. Roll, pitch and throttle are
@@ -52,6 +55,7 @@ class ModeInputs:
     throttle: float | None = None  # pilot's throttle stick 0 (idle) .. 1 (full), None if unknown
     link_lost: bool = False  # bench path: tango fly not heard (unplugged, stale, or never started)
     assist: bool = False  # the pilot's assist switch is on
+    has_cue: bool = False  # a fresh ROAREE cue to fly on (target not in the camera)
 
 
 @dataclass
@@ -109,6 +113,10 @@ class ModeManager:
             self._lost_track_since = None
             self._had_track = True
             return self._set(FlightMode.AUTONOMOUS, "tracking")
+        if inputs.has_cue:  # base sensors know where it is: fly there / keep after it while hidden
+            self._lost_track_since = None
+            self._had_track = True
+            return self._set(FlightMode.AUTONOMOUS, "following_cue")
         if not self._had_track:  # nothing to follow yet: don't take the aircraft just to hover
             return self._manual("lost_track" if self.reason == "lost_track" else "no_track")
 

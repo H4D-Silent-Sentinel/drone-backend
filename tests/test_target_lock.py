@@ -19,10 +19,47 @@ def test_locks_on_confirmed_and_keeps_it_while_rereviewed():
     assert lock.update([det(1, "pending")], 0.1)["id"] == 1
 
 
-def test_rejected_drops_the_lock():
+def test_one_rejection_holds_and_asks_again_two_in_a_row_drop():
+    asked = []
+    lock = TargetLock()
+    lock.recheck = asked.append
+    lock.update([det(1, "confirmed")], 0.0)
+    assert lock.update([det(1, "rejected")], 0.1)["id"] == 1  # one bad verdict: keep flying
+    assert asked == [1]  # and look again right away
+    assert lock.update([det(1, "pending")], 0.2)["id"] == 1  # re-review in flight
+    assert lock.update([det(1, "rejected")], 0.3) is None and lock.locked_id is None  # second in a row
+
+
+def test_confirmed_between_rejections_resets_the_count():
     lock = TargetLock()
     lock.update([det(1, "confirmed")], 0.0)
-    assert lock.update([det(1, "rejected")], 0.1) is None and lock.locked_id is None
+    lock.update([det(1, "rejected")], 0.1)
+    lock.update([det(1, "confirmed")], 0.2)
+    assert lock.update([det(1, "rejected")], 0.3)["id"] == 1
+
+
+def test_rejection_does_not_count_while_a_cue_puts_a_drone_there():
+    lock = TargetLock()
+    lock.update([det(1, "confirmed")], 0.0)
+    for i, status in enumerate(["rejected", "pending", "rejected", "pending", "rejected"]):
+        assert lock.update([det(1, status)], 0.1 * (i + 1), cue_match=lambda t: True)["id"] == 1
+
+
+def test_cue_confirms_a_drone_too_small_for_the_vlm():
+    lock = TargetLock()
+    tiny = lambda i: det(3, "unverified", conf=0.45, box=(600, 300, 606, 306))  # noqa: E731
+    on_cue = lambda t: t["id"] == 3  # noqa: E731
+    for i in range(3):
+        assert lock.update([tiny(i)], i * 0.07, cue_match=on_cue) is None
+    got = lock.update([tiny(3)], 0.21, cue_match=on_cue)
+    assert got["id"] == 3 and lock.reason == "cue"
+    assert TargetLock().update([tiny(0)] * 1, 0.0) is None  # without the cue: nothing
+
+
+def test_a_vlm_rejected_track_is_not_locked_from_a_cue():
+    lock = TargetLock()
+    for i in range(6):
+        assert lock.update([det(5, "rejected")], i * 0.07, cue_match=lambda t: True) is None
 
 
 def test_brief_dropout_keeps_lock_and_picks_nothing_else():

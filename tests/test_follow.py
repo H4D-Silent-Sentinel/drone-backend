@@ -20,8 +20,9 @@ def box_at(range_m, bearing_deg=0.0, elevation_deg=0.0, c=None, track_id=1, conf
     c = c or cfg()
     f = c.camera.focal_px(W)
     span = c.target_span_m * f / range_m
-    cx = W / 2 + f * math.tan(math.radians(bearing_deg))
-    cy = H / 2 - f * math.tan(math.radians(elevation_deg))
+    b, e = math.radians(bearing_deg), math.radians(elevation_deg)
+    x, y, z = math.sin(b) * math.cos(e), math.sin(e), math.cos(b) * math.cos(e)  # pinhole projection
+    cx, cy = W / 2 + f * x / z, H / 2 - f * y / z
     return TrackObservation(cx - span / 2, cy - span / 2, cx + span / 2, cy + span / 2, W, H, conf, track_id)
 
 

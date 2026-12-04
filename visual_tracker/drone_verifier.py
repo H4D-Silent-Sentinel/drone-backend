@@ -44,6 +44,9 @@ def validate_verdict(d):
 
 
 class DroneVerifier:
+    RECHECK_S = 4.0  # a rejected track YOLO still rates highly is reviewed again this often
+    RECHECK_CONF = 0.6
+
     def __init__(self, url=None, *, clock=time.monotonic, request=None):
         self.url = url or os.environ.get('VLM_URL', 'http://127.0.0.1:8002/verify')
         parsed = urlparse(self.url)
@@ -56,6 +59,7 @@ class DroneVerifier:
         self.condition = threading.Condition()
         self.jobs = collections.deque()
         self.replies = collections.deque(maxlen=32)
+        self.forced = set()  # track IDs to review again at the next chance (recheck)
         self.stopped = False
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
@@ -93,9 +97,14 @@ class DroneVerifier:
                 if not self.stopped:
                     self.replies.append((token, result))
 
+    def recheck(self, tid):
+        """Review this track again as soon as it is visible and no review is in flight."""
+        self.forced.add(tid)
+
     def reset(self):
         self.epoch += 1
         self.tracks.clear()
+        self.forced.clear()
         with self.condition:
             self.jobs.clear()
             self.replies.clear()
@@ -159,8 +168,17 @@ class DroneVerifier:
             if changed and (t['changed'] is None or quality > t['changed'][1]*max(t['changed'][2], 1)):
                 t['changed'] = crop, size, sharp
             improved = t['changed'] is not None and now-t['reviewed'] >= 2
-            if not t['pending'] and (first_review or improved):
-                selected, review_size, review_sharp = (t['crop'], t['size'], t['sharp']) if first_review else t['changed']
+            # a "not a drone" verdict can be wrong: look again while YOLO still rates it highly, or when asked
+            again = t['reviewed'] is not None and t['crop'] is not None and (
+                tid in self.forced or (t['verdict'].get('status') == 'rejected'
+                                       and float(target.get('conf') or 0) >= self.RECHECK_CONF
+                                       and now-t['reviewed'] >= self.RECHECK_S))
+            if not t['pending'] and (first_review or improved or again):
+                if first_review or (again and not improved):
+                    selected, review_size, review_sharp = t['crop'], t['size'], t['sharp']
+                else:
+                    selected, review_size, review_sharp = t['changed']
+                self.forced.discard(tid)
                 ok, buf = cv2.imencode('.jpg', selected, [cv2.IMWRITE_JPEG_QUALITY, 90])
                 if ok:
                     with self.condition:
