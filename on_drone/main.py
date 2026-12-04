@@ -28,7 +28,8 @@ def parse_args() -> argparse.Namespace:
                    help="FC connection: serial port, or tcp:127.0.0.1:5762 for the ArduPilot simulator")
     p.add_argument("--baud", type=int, default=115200, help="FC serial baud rate")
     p.add_argument("--source", default="app",
-                   help="app uses the standalone camera; a number opens that camera; a video file plays it")
+                   help="app uses the standalone camera; a number opens that camera; a video file plays it; "
+                        "udp:PORT takes simulated detections (the full-system demo)")
     p.add_argument("--src-id", default="chaser-1", help="ROAREE visual src id")
     p.add_argument("--rate", type=float, default=30.0, help="control loop Hz")
     p.add_argument("--autonomous", action="store_true", help="simulate mode switch ON")
@@ -37,6 +38,8 @@ def parse_args() -> argparse.Namespace:
                    help="send tracks and mode to ROAREE at host[:port] (default 127.0.0.1:47010 with --sim; "
                         "off for a camera unless given)")
     p.add_argument("--no-telemetry", action="store_true", help="skip UDP to the operator")
+    p.add_argument("--cue-port", type=int, default=47011, help="UDP port to hear ROAREE's cues on")
+    p.add_argument("--tango-port", type=int, default=None, help="UDP port for `tango fly` (default 47014)")
     p.add_argument("--http", type=int, default=8090, help="camera and track feed for the operator")
     p.add_argument("--no-tango-link", action="store_true",
                     help="bench only: skip the tango fly override link and use --autonomous as a fixed switch")
@@ -98,9 +101,9 @@ def build_loop(args, log=print) -> FlightLoop:
     if operator and not args.no_telemetry:
         host, port = parse_operator(operator)
         try:  # listen for ROAREE's cues on 47011 too
-            link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
-                              listen=True)
-            log(f"sending tracks and mode to {host}:{port}; listening for cues on udp/47011")
+            link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port,
+                                                                         cue_port=args.cue_port), listen=True)
+            log(f"sending tracks and mode to {host}:{port}; listening for cues on udp/{args.cue_port}")
         except OSError as e:
             link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
                               listen=False)
@@ -108,7 +111,7 @@ def build_loop(args, log=print) -> FlightLoop:
     tango, bench_autonomous = None, args.autonomous or args.sim
     if not args.no_tango_link:
         try:
-            tango = TangoLink()
+            tango = TangoLink(**({'port': args.tango_port} if args.tango_port else {}))
             bench_autonomous = False
             log(f"listening for tango fly override on udp/{tango.sock.getsockname()[1]}")
         except OSError as e:  # port taken (e.g. another pursuer on this machine): no override link, no autonomy
@@ -150,8 +153,13 @@ def main() -> None:
         if args.sim:
             run_sim(loop, args.rate)
             return
-        from on_drone.feed import Feed, serve
         from on_drone.target_lock import TargetLock
+        if str(args.source).startswith("udp:"):
+            from on_drone.virtual_camera import run_virtual
+            run_virtual(loop, int(str(args.source)[4:]), TargetLock(require_verified=not args.no_verify),
+                        rate=args.rate)
+            return
+        from on_drone.feed import Feed, serve
 
         source = int(args.source) if str(args.source).isdigit() else (None if args.source == "app" else args.source)
         feed = Feed(source, flight=loop, lock=TargetLock(require_verified=not args.no_verify),

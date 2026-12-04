@@ -162,3 +162,52 @@ def test_lead_reduces_lag_on_a_crossing_target():
             heading += cmd.yaw * ctrl.cfg.max_yaw_rate_dps * DT
         return abs(target - heading)
     assert lag(0.5) < lag(0.0)
+
+
+def test_acoustic_only_cue_is_fresh():
+    """A track held by the microphones alone: its radar sighting is old, its acoustic one is not."""
+    from on_drone.cues import CueBook
+    book = CueBook(stale_s=3.0, clock=lambda: 100.0)
+    book.add({"type": "cue", "track_id": 4, "lat": 36.19, "lon": 44.0, "alt_m": 14, "sigma_m": 8,
+              "radar_age_s": 30.0, "visual_age_s": None, "acoustic_age_s": 0.4}, rx_t=100.0)
+    assert [c.track_id for c in book.fresh()] == [4]
+
+
+def test_last_known_cue_outlives_stale():
+    from on_drone.cues import CueBook
+    t = [100.0]
+    book = CueBook(stale_s=3.0, clock=lambda: t[0])
+    book.add({"type": "cue", "track_id": 7, "lat": 36.19, "lon": 44.0, "alt_m": 14, "radar_age_s": 0.2}, rx_t=100.0)
+    t[0] = 110.0
+    assert book.get(7) is None and book.last_known(7, 15.0) is not None
+    t[0] = 120.0
+    assert book.last_known(7, 15.0) is None
+
+
+def test_flies_to_last_known_position_when_the_base_loses_it():
+    """Cue goes stale: the pursuer keeps flying to where the base last had the drone (15 s), then stops."""
+    from on_drone.control.pursuit import PursuitConfig, PursuitController
+    from on_drone.cues import CueBook
+    from on_drone.flight_loop import FlightLoop
+    from on_drone.fc_interface.mavlink import MavlinkConfig
+    from on_drone.geo import move
+    from on_drone.sim.city import ORIGIN, SimFC
+    from on_drone.sim.closed_loop import _Link, _Tango
+
+    t = [0.0]
+    fc = SimFC((0.0, 0.0, 20.0), 0.0, MavlinkConfig(max_speed_mps=8))
+    link = _Link()
+    loop = FlightLoop(fc, PursuitController(PursuitConfig()), tango=_Tango(), link=link, log=lambda *_: None,
+                      clock=lambda: t[0], cues=CueBook(clock=lambda: t[0]), max_speed_mps=8)
+    lat, lon = move(*ORIGIN, 0.0, 150.0)
+    link.inbox.append({"type": "cue", "track_id": 5, "lat": lat, "lon": lon, "alt_m": 20, "radar_age_s": 0.0})
+    reasons = {}
+    for k in range(int(25 * 30)):
+        t[0] = k / 30
+        loop.tick(t[0])
+        fc.step(1 / 30)
+        reasons.setdefault(loop.reason, t[0])
+    assert "following_cue" in reasons and "last_known_position" in reasons
+    assert 2.5 < reasons["last_known_position"] < 4.0  # once the cue is 3 s old
+    assert fc.pos[1] > 60  # kept going north toward the last report (it used to stop ~20 m out)
+    assert loop.reason in ("lost_track", "lost_track_hold")  # and stopped after 15 s

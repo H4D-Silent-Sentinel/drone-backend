@@ -218,6 +218,9 @@ class FlightLoop:
         self.limited: str | None = None  # which safety limit last changed a command
         self.launcher = launcher or Launcher(log=log)
         self.routing = False  # flying a street route to a hidden cue
+        self.last_known_s = 15.0  # after the base's sensors lose the drone, fly to where they last had it this long
+        self.last_known = False
+        self._had_cue_or_lock = False
         self._router = None
         self._route: tuple[float, tuple, float] | None = None  # (when, aim point, length)
 
@@ -305,6 +308,12 @@ class FlightLoop:
                     self.pursuit.learn_size(obs, rel.range_m, match.sigma_m)
             if obs is None:
                 cue = self._cue_to_follow(pose, now)
+                self.last_known = False
+                if cue is None and self._had_cue_or_lock:
+                    # the base's sensors lost it too: go to where they last had it (moved on along its
+                    # velocity for up to 2 s) rather than stop and hover
+                    cue = self.cues.last_known(self.cue_id, self.last_known_s, now)
+                    self.last_known = cue is not None
                 if cue is not None:
                     cue_meas = from_cue(self._relative(cue, pose, now), cue.track_id)
                     cue_meas = self._route_around(cue, cue_meas, pose, now)
@@ -315,6 +324,10 @@ class FlightLoop:
                              bench_autonomous=self.bench_autonomous, has_cue=cue_meas is not None)
         mode = self.modes.update(inputs)
         self.mode, self.reason = mode, self.modes.reason
+        if obs is not None or (cue_meas is not None and not self.last_known):
+            self._had_cue_or_lock = True
+        if self.last_known and self.reason == "following_cue":
+            self.reason = "last_known_position"
 
         # launch: asked for by the operator, or by a close ROAREE track if auto-launch is on
         if self.tango is not None and hasattr(self.tango, "take_launch"):

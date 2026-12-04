@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silent Sentinel demo</title>
+<style>
+  :root { --bg:#0f1115; --line:#2a2f3a; --text:#e6e8eb; --muted:#9aa3ad; --ok:#3fb96b; --warn:#f0a020; --bad:#e5484d; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  body { display:grid; grid-template-rows:auto 1fr; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; padding:8px 14px; border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; margin:0; font-weight:650; }
+  .city { color:var(--muted); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; }
+  .chip { background:#171a21; border:1px solid var(--line); border-radius:8px; padding:4px 10px; font-variant-numeric:tabular-nums; }
+  .chip b { font-weight:600; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); min-height:0; }
+  iframe { width:100%; height:100%; border:0; border-right:1px solid var(--line); background:#0f1115; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; grid-template-rows:1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Silent Sentinel: full-system demo</h1>
+  <span class="city" id="city">__CITY__</span>
+  <div class="chips">
+    <span class="chip">C2 <b id="c2">…</b></span>
+    <span class="chip">held by <b id="by">—</b></span>
+    <span class="chip">chaser <b id="ch">…</b></span>
+    <span class="chip">camera <b id="cam">—</b></span>
+  </div>
+</header>
+<main>
+  <iframe src="__C2__" title="ROAREE C2 dashboard"></iframe>
+  <iframe src="__VIEW__" title="Chaser view"></iframe>
+</main>
+<script>
+{
+  const set = (id, text, cls) => { const el = document.getElementById(id); el.textContent = text; el.className = cls || ''; };
+  async function tick() {
+    try {
+      const s = await (await fetch('/status.json', { cache: 'no-store' })).json();
+      set('c2', s.c2 || '—', s.c2 === 'DRONE TRACKED' ? 'ok' : s.c2 === 'DRONE LOST' ? 'bad' : s.c2 === 'ALL CLEAR' ? '' : 'warn');
+      set('by', s.by || '—');
+      set('ch', s.chaser || '—', s.armed ? 'ok' : '');
+      set('cam', s.camera || '—', s.camera === 'locked' ? 'ok' : '');
+    } catch (e) { set('c2', 'demo stopped', 'bad'); }
+    setTimeout(tick, 500);
+  }
+  tick();
+}
+</script>
+</body>
+</html>

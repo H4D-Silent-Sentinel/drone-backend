@@ -2,8 +2,8 @@
 cameras) say each confirmed drone is.
 
 ROAREE sends a `cue` per confirmed track to every tracker it has heard from (UDP
-47011): lat, lon, alt_m, sigma_m, vel_e, vel_n, and how old its newest radar and
-camera data were (radar_age_s, visual_age_s). A cue is fresh while
+47011): lat, lon, alt_m, sigma_m, vel_e, vel_n, and how old its newest radar, camera
+and acoustic data were (radar_age_s, visual_age_s, acoustic_age_s). A cue is fresh while
 (time since it arrived + how old its data already was) <= stale_s. Positions are
 projected forward by the cue's velocity for that age (at most 2 s).
 """
@@ -43,7 +43,8 @@ def parse_cue(msg: dict, rx_t: float) -> Cue | None:
     if not isinstance(msg, dict) or msg.get("type") != "cue" or msg.get("track_id") is None:
         return None
     try:
-        ages = [float(msg[k]) for k in ("radar_age_s", "visual_age_s") if msg.get(k) is not None]
+        ages = [float(msg[k]) for k in ("radar_age_s", "visual_age_s", "acoustic_age_s")
+                if msg.get(k) is not None]
         return Cue(track_id=int(msg["track_id"]), lat=float(msg["lat"]), lon=float(msg["lon"]),
                    alt_m=float(msg.get("alt_m") or 0.0), sigma_m=float(msg.get("sigma_m") or 10.0),
                    vel_e=float(msg.get("vel_e") or 0.0), vel_n=float(msg.get("vel_n") or 0.0),
@@ -78,6 +79,15 @@ class CueBook:
         for tid in [t for t, c in self.cues.items() if c.age(now) > 4 * self.stale_s]:
             del self.cues[tid]
         return [c for c in self.cues.values() if c.age(now) <= self.stale_s]
+
+    def last_known(self, track_id: int | None, within_s: float, now: float | None = None) -> Cue | None:
+        """The last cue for a track even after it went stale, if no older than within_s: where
+        the base's sensors last had the drone, when they have since lost it."""
+        if track_id is None:
+            return None
+        now = self.clock() if now is None else now
+        c = self.cues.get(track_id)
+        return c if c is not None and c.age(now) <= within_s else None
 
     def get(self, track_id: int | None, now: float | None = None) -> Cue | None:
         if track_id is None:

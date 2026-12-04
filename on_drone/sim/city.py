@@ -62,16 +62,23 @@ def blocked(p, q, buildings: list[Building]) -> bool:
 
 
 class Mover:
-    """Follows a looped list of waypoints at a fixed speed."""
+    """Follows a list of waypoints at a fixed speed: looped, or once and then stops (`loop=False`)."""
 
-    def __init__(self, waypoints, speed_mps: float):
-        self.wp, self.speed = [tuple(w) for w in waypoints], speed_mps
+    def __init__(self, waypoints, speed_mps: float, loop: bool = True):
+        self.wp, self.speed, self.loop = [tuple(w) for w in waypoints], speed_mps, loop
         self.i, self.pos = 1, list(self.wp[0])
         self.vel = (0.0, 0.0, 0.0)
+
+    @property
+    def done(self) -> bool:
+        return not self.loop and self.i >= len(self.wp)
 
     def step(self, dt: float) -> None:
         left = self.speed * dt
         while left > 1e-9:
+            if self.done:
+                self.vel = (0.0, 0.0, 0.0)
+                return
             tgt = self.wp[self.i % len(self.wp)]
             d = [tgt[k] - self.pos[k] for k in range(3)]
             dist = math.sqrt(sum(x * x for x in d))

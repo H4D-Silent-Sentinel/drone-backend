@@ -85,6 +85,8 @@ class Scenario:
     assumed_size_m: float = 0.35  # what the pursuer is told the target's size is (the real one is 0.35 m)
     pursuit: dict = field(default_factory=dict)  # PursuitConfig overrides
     standoff_m: float = 15.0
+    city: str = "grid"  # or one of Tai's Range cities (erbil, nyc, dc, doha): his buildings and the demo route
+    wall_margin_m: float = 4.0
 
 
 SCENARIOS = [
@@ -101,8 +103,17 @@ SCENARIOS = [
 def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None = None) -> dict:
     """One run. Pass a list as `record` to get a frame every 0.1 s for the viewer."""
     rng = random.Random(seed)
-    city = street_grid(seed=seed)
-    target = Mover(street_route(alt_m=25.0), speed_mps=7.0)
+    if sc.city == "grid":
+        city = street_grid(seed=seed)
+        target = Mover(street_route(alt_m=25.0), speed_mps=7.0)
+        origin = ORIGIN
+    else:
+        from on_drone.sim.cities import buildings
+        from on_drone.sim.demo_world import world
+        w = world(city=sc.city)
+        city, origin = buildings(sc.city), ORIGIN  # the sim keeps its own lat/lon anchor
+        route = [tuple(p) for p in w["route"][2:-1]]  # the street part of the demo route, looped
+        target = Mover(route + route[-2:0:-1], speed_mps=7.0)
     bird = Mover([(150, 70, 20), (190, 70, 22), (190, 110, 20), (150, 110, 22)], speed_mps=6.0)
     cam = CameraSim(tilt_deg=sc.camera_tilt_deg)
     from on_drone.fc_interface.mavlink import MavlinkConfig
@@ -117,7 +128,8 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
                       clock=lambda: clock[0], cues=CueBook(clock=lambda: clock[0]),
                       limits=SafetyLimits(alt_min_m=5.0, search_alt_m=sc.search_alt_m,
                                           obstacles=[(b.x0, b.y0, b.x1, b.y1, b.h) for b in city] if sc.walls else [],
-                                          obstacle_origin=ORIGIN if sc.walls else None),
+                                          obstacle_origin=origin if sc.walls else None,
+                                          wall_margin_m=sc.wall_margin_m),
                       max_speed_mps=sc.max_speed_mps)
     yolo, vlm = YoloSim(rng), VlmSim(rng, false_reject=sc.false_reject)
     lock = TargetLock(clock=lambda: clock[0])

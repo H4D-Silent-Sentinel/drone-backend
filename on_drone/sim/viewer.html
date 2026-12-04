@@ -201,7 +201,7 @@ function drawStats(f) {
   document.getElementById('s-range').textContent = `${f.range_est == null ? '—' : f.range_est.toFixed(0)} / ${tr.toFixed(0)} m`;
   document.getElementById('s-alt').textContent = `${f.chaser[2].toFixed(0)} m · ${(f.speed || 0).toFixed(1)} m/s`;
   document.getElementById('note').textContent = [f.inside ? 'INSIDE A BUILDING (the sim lets it pass through)' : '', f.routing ? 'routing around a block' : '',
-    f.source === 'cue' ? 'flying on the ROAREE cue' : '', f.stale ? 'SIMULATOR NOT RESPONDING' : ''].filter(Boolean).join(' · ');
+    f.source === 'cue' ? 'flying on the ROAREE cue' : '', f.stale ? 'SIMULATOR NOT RESPONDING' : '', f.landed ? 'TARGET HAS LANDED' : ''].filter(Boolean).join(' · ');
 }
 
 function show(f, addTrail) {
