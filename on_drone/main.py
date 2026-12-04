@@ -10,6 +10,7 @@ from on_drone.fc_interface.base import StickCommand, create_backend
 from on_drone.modes.manager import ModeInputs, ModeManager
 from on_drone.sim_track import simulated_track
 from on_drone.telemetry.roaree_link import RoareeEndpoints, RoareeLink, sticks_payload, track_payload
+from on_drone.telemetry.tango_link import TangoLink
 from on_drone.vision.tracker import VisionTrack, VisionTracker
 
 
@@ -29,6 +30,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--operator", default="127.0.0.1:47010", help="operator visual listener")
     p.add_argument("--no-telemetry", action="store_true", help="skip UDP to the operator")
     p.add_argument("--http", type=int, default=8090, help="camera and track feed for the operator")
+    p.add_argument("--no-tango-link", action="store_true",
+                    help="bench only: skip the tango fly override link and use --autonomous as a fixed switch")
     return p.parse_args()
 
 
@@ -66,11 +69,16 @@ def main() -> None:
         )
 
     dt = 1.0 / max(args.rate, 1.0)
-    autonomous = args.autonomous or args.sim
+    fixed_switch = args.autonomous or args.sim  # only used with --no-tango-link
+    tango = None if args.no_tango_link else TangoLink()
     preferred_id: int | None = None
     print(f"pursuer backend={args.backend} src={args.src_id} rate={args.rate}Hz sim={args.sim}")
     if link is not None:
         print(f"sending tracks and sticks to {host}:{port}")
+    if tango is None:
+        print(f"no tango fly override link (--no-tango-link): switch fixed to {fixed_switch}, deflection 0.0")
+    else:
+        print(f"listening for tango fly override on udp/{tango.sock.getsockname()[1]}")
 
     try:
         if not args.sim:
@@ -87,11 +95,17 @@ def main() -> None:
                     preferred_id = cue.get("track_id", preferred_id)
 
             obs = observation(target) if target is not None else None
+            if tango is not None:
+                tango.poll()
+                sticks = tango.reading(time.time())
+                switch_autonomous, stick_deflection = sticks.switch_autonomous, sticks.stick_deflection
+            else:
+                switch_autonomous, stick_deflection = fixed_switch, 0.0
             mode = modes.update(
                 ModeInputs(
-                    switch_autonomous=autonomous,
-                    radio_lq=100.0,
-                    stick_deflection=0.0,
+                    switch_autonomous=switch_autonomous,
+                    radio_lq=100.0,  # not reported by tango fly; see on_drone/telemetry/tango_link.py
+                    stick_deflection=stick_deflection,
                     has_track=obs is not None,
                     fc_healthy=fc.healthy(),
                 )
@@ -119,6 +133,8 @@ def main() -> None:
     finally:
         if link is not None:
             link.close()
+        if tango is not None:
+            tango.close()
         fc.close()
 
 
