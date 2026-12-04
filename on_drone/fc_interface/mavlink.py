@@ -14,7 +14,8 @@ would be ignored for a moment. With GUIDED setpoints the takeover lives in the F
 pilot flips the Tango mode switch out of GUIDED and the FC stops listening to us at once, even if
 this computer has frozen.
 
-This code never arms the FC and never switches it INTO GUIDED; only the pilot does that. The one
+This code never switches the FC INTO GUIDED; only the pilot does that. It arms and takes off only
+on an explicit launch (on_drone/launch.py), and only while the pilot has the FC in GUIDED. The one
 mode change it may request is OUT of GUIDED, to hand the aircraft back (see hand_back).
 
 Expected FC setup (Mission Planner), Tango 3-position switch on channel 5:
@@ -78,6 +79,7 @@ class MavlinkFlightController(FlightController):
     a serial port ('/dev/ttyTHS1') with `baud`, or for the simulator 'tcp:127.0.0.1:5762'."""
 
     name = "mavlink"
+    can_launch = True
 
     def __init__(self, device: str = "/dev/ttyACM0", baud: int = 115200, config: MavlinkConfig | None = None,
                  connection=None, clock=time.monotonic) -> None:
@@ -93,6 +95,8 @@ class MavlinkFlightController(FlightController):
         self._rc_t: float | None = None
         self._pos: dict | None = None  # GLOBAL_POSITION_INT
         self._att: dict | None = None  # ATTITUDE
+        self._gps_fix = 0  # GPS_RAW_INT fix_type: 3 = 3D fix
+        self._ekf_flags: int | None = None  # EKF_STATUS_REPORT flags
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.sent = 0  # setpoints sent (for status and tests)
@@ -133,7 +137,7 @@ class MavlinkFlightController(FlightController):
         m.command_long_send(self.conn.target_system, self.conn.target_component,
                             511, 0, 65, interval_us, 0, 0, 0, 0, 0)  # MAV_CMD_SET_MESSAGE_INTERVAL, RC_CHANNELS
         pose_us = int(1e6 / self.cfg.pose_rate_hz)
-        for msg_id in (33, 30):  # GLOBAL_POSITION_INT, ATTITUDE
+        for msg_id in (33, 30, 24, 193):  # GLOBAL_POSITION_INT, ATTITUDE, GPS_RAW_INT, EKF_STATUS_REPORT
             m.command_long_send(self.conn.target_system, self.conn.target_component,
                                 511, 0, msg_id, pose_us, 0, 0, 0, 0, 0)
 
@@ -153,7 +157,8 @@ class MavlinkFlightController(FlightController):
 
     def poll(self, timeout: float = 0.0) -> None:
         """Read one message (if any) and update state. Called by the reader thread."""
-        msg = self.conn.recv_match(type=["HEARTBEAT", "RC_CHANNELS", "GLOBAL_POSITION_INT", "ATTITUDE"],
+        msg = self.conn.recv_match(type=["HEARTBEAT", "RC_CHANNELS", "GLOBAL_POSITION_INT", "ATTITUDE", "GPS_RAW_INT",
+                                         "EKF_STATUS_REPORT"],
                                    blocking=timeout > 0, timeout=timeout)
         if msg is None:
             return
@@ -170,6 +175,12 @@ class MavlinkFlightController(FlightController):
             with self._lock:
                 self._pos = {"lat": msg.lat / 1e7, "lon": msg.lon / 1e7, "alt": msg.relative_alt / 1000.0,
                              "hdg": None if msg.hdg == 65535 else msg.hdg / 100.0, "t": now}
+        elif msg.get_type() == "EKF_STATUS_REPORT":
+            with self._lock:
+                self._ekf_flags = int(msg.flags)
+        elif msg.get_type() == "GPS_RAW_INT":
+            with self._lock:
+                self._gps_fix = int(msg.fix_type)
         elif msg.get_type() == "ATTITUDE":
             with self._lock:
                 self._att = {"roll": math.degrees(msg.roll), "pitch": math.degrees(msg.pitch),
@@ -194,9 +205,12 @@ class MavlinkFlightController(FlightController):
             return self._armed
 
     def pose(self) -> DroneState | None:
-        """Position (above home) and attitude, or None if either is stale."""
+        """Position (above home) and attitude, or None if either is stale or the GPS has no 3D fix
+        (before that the FC reports a position it will not navigate on, and will not arm in GUIDED)."""
         with self._lock:
-            pos, att = self._pos, self._att
+            pos, att, fix = self._pos, self._att, self._gps_fix
+        if fix < 3:
+            return None
         now = self.clock()
         if pos is None or att is None or now - pos["t"] > self.cfg.pose_timeout_s \
                 or now - att["t"] > self.cfg.pose_timeout_s:
@@ -240,6 +254,29 @@ class MavlinkFlightController(FlightController):
             0, 0, 0, vx, vy, vz, 0, 0, 0, 0, yaw_rate)
         self.last_setpoint = (vx, vy, vz, yaw_rate)
         self.sent += 1
+
+    def launch_ready(self) -> bool:
+        """Whether the FC's position estimate is good enough to arm in GUIDED: absolute horizontal
+        position (EKF_POS_HORIZ_ABS) and not stuck in constant-position mode (EKF_CONST_POS_MODE)."""
+        with self._lock:
+            flags = self._ekf_flags
+        return flags is not None and bool(flags & 16) and not flags & 128
+
+    def arm(self) -> bool:
+        """Ask the FC to arm. Only in GUIDED, i.e. only once the pilot has given the companion the aircraft."""
+        if self.conn is None or not self.in_guided():
+            return False
+        self.conn.mav.command_long_send(self.conn.target_system, self.conn.target_component,
+                                        400, 0, 1, 0, 0, 0, 0, 0, 0)  # MAV_CMD_COMPONENT_ARM_DISARM
+        return True
+
+    def takeoff(self, alt_m: float) -> bool:
+        """Climb to alt_m above home (GUIDED takeoff)."""
+        if self.conn is None or not self.in_guided():
+            return False
+        self.conn.mav.command_long_send(self.conn.target_system, self.conn.target_component,
+                                        22, 0, 0, 0, 0, 0, 0, 0, float(alt_m))  # MAV_CMD_NAV_TAKEOFF
+        return True
 
     def stop(self) -> None:
         """Hover in place (zero velocity), if we are still the one flying."""

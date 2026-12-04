@@ -103,7 +103,7 @@ What happens:
 | Kill switch | motors stop | irrelevant |
 | Tango out of range | its RC failsafe (RTL/LAND) | sees the mode change or the lost radio, stops |
 
-The Jetson never arms the aircraft and never switches it into GUIDED. Its setpoints are body-frame velocities: pitch = forward, roll = right, throttle = climb (signed), yaw = turn rate; limits in `MavlinkConfig` (5 m/s, 2 m/s climb, 60°/s by default).
+The Jetson never switches the aircraft into GUIDED, and arms it only on an explicit launch (below), only while the pilot has the switch at GUIDED. Its setpoints are body-frame velocities: pitch = forward, roll = right, throttle = climb (signed), yaw = turn rate; limits in `MavlinkConfig` (5 m/s, 2 m/s climb, 60°/s by default).
 
 Run it: `python -m on_drone.main --backend mavlink --device /dev/ttyTHS1 --baud 921600 --source 0` on the Jetson (use the UART and baud you wired, and the camera index), or `--device tcp:127.0.0.1:5762` against ArduPilot's simulator. With a camera (`--source N`, a video file, or `app`), the pursuer flies on what YOLO sees (see "Vision path"); `--sim` flies a simulated target instead.
 
@@ -122,6 +122,19 @@ Then `python scripts/sitl/fly.py` (add `--chaser` for the chaser) and, in anothe
 ArduPilot Copter-4.7.3 does not link on current macOS (Apple's linker rejects the unaligned pointers in the packed `AP_FWVersion`, and the old `-ld_classic` linker is gone). For a SITL build, drop `PACKED` from `class PACKED AP_FWVersion` in `libraries/AP_Common/AP_FWVersion.h` when `CONFIG_HAL_BOARD == HAL_BOARD_SITL`; real flight-controller builds are unaffected.
 
 Practise without hardware: `scripts/sitl/takeover_test.py` runs ArduPilot's simulator with a simulated Tango, takes off, starts the chaser, and checks each row above, the kill switch included.
+
+## Launch
+
+The chaser can take off on a command, then hand over to the chase (`on_drone/launch.py`):
+
+- **Press launch:** `python -m on_drone.launch --to CHASER_IP` from the laptop, or a Tango button mapped as `"launch": {"button": N}` in tango's flight map (`tango fly` sends one request per press).
+- **Auto-launch:** start the chaser with `--auto-launch RANGE`; a ROAREE track within RANGE meters launches it. Off unless given.
+- **The pilot authorizes it:** launch is refused unless the mode switch is already at GUIDED (FC in GUIDED). It also needs a GPS 3D fix and the FC's position estimate ready (`EKF_STATUS_REPORT`), a disarmed aircraft on the ground, and the MAVLink backend. A refusal says why.
+- **Sequence:** arm, take off to `--launch-alt` (default 20 m), then at 90 % of that height hand over to the chase (cue or camera). No pursuit setpoints are sent while it climbs. Flipping the switch or pushing a stick during the climb aborts it and the pilot has the aircraft.
+
+Checked against ArduPilot Copter 4.7.3 SITL with `scripts/sitl/launch_test.py` (4/4): refused with the switch low; press-launch climbs to 20 m and hands over; a stick push mid-climb aborts to LOITER; auto-launch on a ROAREE track 200 m away. The takeover test still passes 7/7.
+
+Whether to launch on its own at all is a team and sponsor decision: auto-launch exists, but is off by default.
 
 ## Vision path
 

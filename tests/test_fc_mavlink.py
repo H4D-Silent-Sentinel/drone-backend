@@ -248,6 +248,8 @@ def test_pose_from_position_and_attitude():
     fc, conn = fc_with(heartbeat("GUIDED"), clock=clock)
     assert fc.pose() is None
     feed(fc, conn, pos, att)
+    assert fc.pose() is None  # no GPS fix yet
+    feed(fc, conn, mav.MAVLink_gps_raw_int_message(0, 3, int(40.8075e7), int(-73.9626e7), 50000, 100, 100, 0, 0, 12))
     p = fc.pose()
     assert abs(p.lat - 40.8075) < 1e-6 and p.alt_m == 22.5
     assert abs(p.heading_deg - 95) < 1e-6 and abs(p.pitch_deg + 8) < 1e-6 and abs(p.roll_deg - 2) < 1e-6

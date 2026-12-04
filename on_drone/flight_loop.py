@@ -34,6 +34,7 @@ from on_drone.control.pursuit import PursuitController, TrackObservation, estima
 from on_drone.cues import Cue, CueBook
 from on_drone.fc_interface.base import StickCommand
 from on_drone.geo import DroneState, offset_m, relative, wrap180
+from on_drone.launch import Launcher
 from on_drone.modes.manager import FlightMode, ModeInputs, ModeManager
 from on_drone.modes.rc import pilot_sticks, standoff_from_rc, to_mode_inputs
 from on_drone.telemetry.roaree_link import sticks_payload
@@ -187,7 +188,8 @@ class FlightLoop:
                  tango=None, link=None, *, bench_autonomous: bool = False, standoff_min: float = 8.0,
                  standoff_max: float = 40.0, frame_stale_s: float = FRAME_STALE_S, log=print,
                  clock=time.monotonic, cues: CueBook | None = None, limits: SafetyLimits | None = None,
-                 alt_offset_m: float = 0.0, max_speed_mps: float = 5.0, max_climb_mps: float = 2.0) -> None:
+                 alt_offset_m: float = 0.0, max_speed_mps: float = 5.0, max_climb_mps: float = 2.0,
+                 launcher: Launcher | None = None) -> None:
         self.fc, self.tango, self.link = fc, tango, link
         self.pursuit = pursuit or PursuitController()
         self.modes = modes or ModeManager(clock=clock)
@@ -214,6 +216,7 @@ class FlightLoop:
         self.home: tuple[float, float] | None = None
         self.cue_id: int | None = None  # the ROAREE track being followed
         self.limited: str | None = None  # which safety limit last changed a command
+        self.launcher = launcher or Launcher(log=log)
         self.routing = False  # flying a street route to a hidden cue
         self._router = None
         self._route: tuple[float, tuple, float] | None = None  # (when, aim point, length)
@@ -308,10 +311,27 @@ class FlightLoop:
         update = new or not fresh or cue_meas is not None
 
         self.pursuit.set_standoff(pilot_standoff(self.fc, self.tango, self.standoff_min, self.standoff_max))
-        mode = self.modes.update(mode_inputs(self.fc, self.tango, has_track=obs is not None,
-                                             bench_autonomous=self.bench_autonomous,
-                                             has_cue=cue_meas is not None))
+        inputs = mode_inputs(self.fc, self.tango, has_track=obs is not None,
+                             bench_autonomous=self.bench_autonomous, has_cue=cue_meas is not None)
+        mode = self.modes.update(inputs)
         self.mode, self.reason = mode, self.modes.reason
+
+        # launch: asked for by the operator, or by a close ROAREE track if auto-launch is on
+        if self.tango is not None and hasattr(self.tango, "take_launch"):
+            req = self.tango.take_launch()
+            if req:
+                self.launcher.request(req)
+        self._auto_launch(pose, inputs, now)
+        launching = self.launcher.tick(self.fc, pose, inputs, self.reason, now)
+        if launching is not None:  # arming / climbing: send no pursuit setpoints (they would cancel the takeoff)
+            self.reason = launching
+            self.pursuit.observe(obs if obs is not None else cue_meas, self._step_dt(now), pose)
+            self._was_commanding = False
+            self.cmd = StickCommand()
+            if self.tango is not None and now >= self._next_status:
+                self.tango.send_status(self.status())
+                self._next_status = now + 1.0 / STATUS_HZ
+            return self.cmd
         if (mode, self.reason) != self._last_logged:
             self.log(f"mode {mode.value} ({self.reason}); FC {fc_mode(self.fc)}")
             self._last_logged = (mode, self.reason)
@@ -347,6 +367,21 @@ class FlightLoop:
         if self.link is not None and (new or not fresh):
             self._send_visual(frame.target if fresh else None, obs, pose)
         return self.cmd
+
+    def _auto_launch(self, pose: DroneState | None, inputs, now: float) -> None:
+        lc, ln = self.launcher.cfg, self.launcher
+        cooldown = 3.0 if ln.refused else lc.auto_cooldown_s  # refused (not ready yet): try again soon
+        if lc.auto_range_m is None or ln.active or pose is None or now - ln.last_auto < cooldown:
+            return
+        if not inputs.switch_autonomous or self.fc.armed():
+            return
+        for cue in self.cues.fresh(now):
+            lat, lon, _ = cue.position(now)
+            d = math.hypot(*offset_m(pose.lat, pose.lon, lat, lon))
+            if d <= lc.auto_range_m:
+                ln.last_auto = now
+                ln.request(f"auto-launch: ROAREE track {cue.track_id} at {d:.0f} m")
+                return
 
     def _route_around(self, cue: Cue, m, pose: DroneState, now: float):
         """With a building map: if buildings are between us and the cue, head for the next

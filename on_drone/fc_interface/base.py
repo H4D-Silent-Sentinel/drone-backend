@@ -31,6 +31,7 @@ class StickCommand:
 
 class FlightController(ABC):
     name: str = "base"
+    can_launch = False  # whether arm() / takeoff() do anything (see on_drone/launch.py)
 
     @abstractmethod
     def connect(self) -> None:
@@ -60,6 +61,16 @@ class FlightController(ABC):
     def pose(self):
         """The drone's position and attitude (on_drone.geo.DroneState), or None if unknown."""
         return None
+
+    def armed(self) -> bool:
+        return False
+
+    def arm(self) -> bool:
+        """Ask the FC to arm (launch only). False if this backend can't."""
+        return False
+
+    def takeoff(self, alt_m: float) -> bool:
+        return False
 
     def stop(self) -> None:
         """Command a hover / neutral sticks, if this backend is allowed to command at all."""

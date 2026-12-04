@@ -58,6 +58,7 @@ class TangoLink:
         self._last: TangoSticks | None = None
         self.sender: tuple[str, int] | None = None  # where status replies go
         self.dropped = 0  # late or duplicate datagrams
+        self.launch: str | None = None  # a launch request waiting to be taken (see on_drone/launch.py)
 
     def poll(self) -> None:
         """Drain any pending datagrams, keeping only the newest valid one."""
@@ -72,6 +73,9 @@ class TangoLink:
         now = self.clock()
         try:
             m = json.loads(data)
+            if isinstance(m, dict) and m.get("type") == "launch":
+                self.launch = f"{m.get('src', 'operator')} pressed launch"
+                return
             if not isinstance(m, dict) or m.get("type") != "sticks":
                 return
             seq = m.get("seq")
@@ -109,6 +113,11 @@ class TangoLink:
         if self._last is None or not self._last.connected or now - self._last.t > self.stale_s:
             return TangoSticks(t=now, connected=False, switch_autonomous=False, stick_deflection=1.0)
         return self._last
+
+    def take_launch(self) -> str | None:
+        """A pending launch request (once), or None."""
+        req, self.launch = self.launch, None
+        return req
 
     def send_status(self, status: dict) -> None:
         """Reply to tango fly with `pursuer_status` (mode, reason, range, bearing)."""

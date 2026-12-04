@@ -61,6 +61,10 @@ def parse_args() -> argparse.Namespace:
     s.add_argument("--alt-max", type=float, help="don't climb above this height above home, m")
     s.add_argument("--search-alt", type=float, help="while flying on a ROAREE cue (target not in view), climb to "
                    "at least this height above home, e.g. above the rooftops")
+    s.add_argument("--launch-alt", type=float, default=20.0, help="take-off height for a launch, m")
+    s.add_argument("--auto-launch", type=float, metavar="RANGE",
+                   help="launch on its own when a ROAREE track is within RANGE m (still needs the pilot's "
+                        "switch at GUIDED). Off unless given")
     s.add_argument("--obstacles", help="known buildings for virtual walls (JSON: origin + boxes); see "
                    "on_drone.flight_loop.load_obstacles")
     s.add_argument("--alt-offset", type=float, default=0.0,
@@ -95,8 +99,8 @@ def build_loop(args, log=print) -> FlightLoop:
         host, port = parse_operator(operator)
         try:  # listen for ROAREE's cues on 47011 too
             link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
-                              listen=not args.sim)
-            log(f"sending tracks and mode to {host}:{port}" + ("" if args.sim else "; listening for cues on udp/47011"))
+                              listen=True)
+            log(f"sending tracks and mode to {host}:{port}; listening for cues on udp/47011")
         except OSError as e:
             link = RoareeLink(src=args.src_id, endpoints=RoareeEndpoints(visual_host=host, visual_port=port),
                               listen=False)
@@ -118,7 +122,12 @@ def build_loop(args, log=print) -> FlightLoop:
         from on_drone.flight_loop import load_obstacles
         limits.obstacle_origin, limits.obstacles = load_obstacles(args.obstacles)
         log(f"virtual walls: {len(limits.obstacles)} buildings")
+    from on_drone.launch import LaunchConfig, Launcher
+    launcher = Launcher(LaunchConfig(alt_m=args.launch_alt, auto_range_m=args.auto_launch), log=log)
+    if args.auto_launch is not None:
+        log(f"auto-launch ON: a ROAREE track within {args.auto_launch:.0f} m launches (needs the switch at GUIDED)")
     return FlightLoop(fc, PursuitController(pursuit_config(args)), ModeManager(), tango, link,
+                      launcher=launcher,
                       bench_autonomous=bench_autonomous, standoff_min=args.standoff_min,
                       standoff_max=args.standoff_max, log=log, limits=limits, alt_offset_m=args.alt_offset,
                       max_speed_mps=args.max_speed)
