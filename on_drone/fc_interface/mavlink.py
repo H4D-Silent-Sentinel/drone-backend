@@ -172,6 +172,8 @@ class MavlinkFlightController(FlightController):
                 self._armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
                 self._hb_t = now
         elif msg.get_type() == "GLOBAL_POSITION_INT":
+            if msg.lat == 0 and msg.lon == 0:
+                return  # the EKF has no origin yet: 0°, 0° is not a position (it once became "home", 1000s of km off)
             with self._lock:
                 self._pos = {"lat": msg.lat / 1e7, "lon": msg.lon / 1e7, "alt": msg.relative_alt / 1000.0,
                              "hdg": None if msg.hdg == 65535 else msg.hdg / 100.0, "t": now}

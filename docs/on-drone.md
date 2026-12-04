@@ -89,6 +89,9 @@ Flight controller (Mission Planner), Tango 3-position switch on channel 5:
 | `SERIALx_PROTOCOL` | 23 | Crossfire receiver UART (`RSSI_TYPE = 3`) |
 | `SERIALy_PROTOCOL` | 2 | Jetson UART, MAVLink2 |
 | RC and GCS failsafes | RTL or LAND | lost Tango or lost Jetson |
+| `WPNAV_SPEED` (Copter 4.x, cm/s) or `WP_SPD` (newer, m/s) | at least the chaser's `--max-speed` | **GUIDED caps horizontal speed here** (default 10 m/s): leave it and the chaser can't outrun a 10 m/s target. Set the one your firmware has |
+| `WPNAV_SPEED_UP` / `WP_SPD_UP` | 5 m/s | climb rate, also the launch climb (default 2.5 m/s) |
+| `ANGLE_MAX` (4.x, centidegrees) / `ATC_ANGLE_MAX` (newer, degrees) | 45° | lean limit: top speed needs it |
 
 What happens:
 

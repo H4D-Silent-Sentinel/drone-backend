@@ -124,6 +124,8 @@ class Score:
         self.samples.append({"t": round(t - self.t_go, 1), "flying": not landed, "c2_fresh": bool(fresh),
                              "target": tgt, "chaser_to_target_m": None if not (tgt and ch) else round(math.dist(ch[:3], tgt), 1),
                              "chaser_reason": w.get("reason"), "c2_tracks": len(tracks),
+                             "debug": w.get("debug"), "routing": w.get("routing"),
+                             "c2_track_pos": [[round(x["e"], 1), round(x["n"], 1)] for x in tracks],
                              "c2_err_m": err, "armed": armed, "locked": locked,
                              "chaser": w.get("chaser"), "seen_by": fresh[0]["seen_by"] if fresh else []})
 
@@ -249,7 +251,8 @@ def main() -> int:
                     "(default: the roaree checkout's .venv)")
     ap.add_argument("--tango", action="store_true", help="you hold the radio (run `tango sitl`)")
     ap.add_argument("--auto-launch", type=float, default=400.0, help="launch when a C2 track is this close, m")
-    ap.add_argument("--max-speed", type=float, default=10.0)
+    ap.add_argument("--max-speed", type=float, default=15.0,
+                    help="chaser m/s (the target flies 7; a racing-class quad does 20+)")
     ap.add_argument("--seed", type=int, default=1, help="grid city only")
     ap.add_argument("--city", default="erbil", choices=["erbil", "nyc", "dc", "doha", "grid"],
                     help="Tai's Range cities (erbil, nyc, dc, doha) or the closed-loop sim's grid")
@@ -267,8 +270,11 @@ def main() -> int:
     py_c2 = a.roaree_python or str(Path(a.roaree) / ".venv/bin/python")
     if not Path(py_c2).exists():
         sys.exit(f"no python for ROAREE at {py_c2}; pass --roaree-python")
-    OUT.mkdir(parents=True, exist_ok=True)
+    global OUT
     I = a.instance
+    if I:
+        OUT = OUT.with_name(f"demo-{I}")
+    OUT.mkdir(parents=True, exist_ok=True)
     P = SimpleNamespace(sitl=5760 + 10 * I, rc=5501 + 10 * I, c2_ui=8090 + I, view=8095 + I, page=8100 + I,
                         visual=VISUAL_PORT + 100 * I, cue=CUE_PORT + 100 * I, radar=47012 + 100 * I,
                         operator=47013 + 100 * I, camera=47015 + 100 * I, truth=47030 + 100 * I,
@@ -300,7 +306,13 @@ def main() -> int:
         procs.append(sitl)
         time.sleep(3)
         ground = StoppableGround(f"tcp:127.0.0.1:{P.sitl}")
-        ground.set_params(FC_PARAMS)
+        # let ArduPilot fly as fast as the chaser asks (GUIDED caps velocity at WPNAV_SPEED) and climb out briskly
+        # GUIDED caps horizontal speed at the waypoint speed (default 10 m/s) and climbs at 2.5 m/s: let the
+        # chaser fly as fast as it asks. Names changed across ArduPilot versions (WP_SPD in m/s on current
+        # master, WPNAV_SPEED in cm/s on Copter 4.x); a name the firmware doesn't know is ignored, so set both.
+        ground.set_params({**FC_PARAMS, "WP_SPD": a.max_speed, "WP_SPD_UP": 5.0, "WP_ACC": 6.0,
+                           "WPNAV_SPEED": int(a.max_speed * 100), "WPNAV_SPEED_UP": 500, "WPNAV_ACCEL": 600,
+                           "ATC_ANGLE_MAX": 45.0, "ANGLE_MAX": 4500, "PILOT_SPEED_UP": 500})
         if not a.tango:
             tango = Tango(P.rc)
             tango.set(mode=HIGH, throttle=LOW)

@@ -59,9 +59,15 @@ def run_virtual(loop, port: int, lock: TargetLock | None = None, log=print, rate
                                    conf=float(locked.get("conf") or 0), track_id=locked.get("id"))
         loop.offer(obs, locked, now)
         est = loop.pursuit.estimate()
+        cue = loop.cues.get(loop.cue_id, now) or loop.cues.last_known(loop.cue_id, loop.last_known_s, now)
         reply = {"type": "lock", "locked_id": lock.locked_id, "in_view": locked is not None,
                  "lock_by": lock.reason, "mode": loop.mode.value, "reason": loop.reason,
-                 "range_m": est.get("range_m"), "source": est.get("source"), "routing": loop.routing}
+                 "range_m": est.get("range_m"), "source": est.get("source"), "routing": loop.routing,
+                 # why it flies the way it does (for the demo's log)
+                 "limited": loop.limited, "cmd": [round(loop.cmd.pitch, 2), round(loop.cmd.roll, 2),
+                                                  round(loop.cmd.yaw, 2), round(loop.cmd.throttle, 2)],
+                 "bearing_deg": est.get("bearing_deg"), "cue_id": loop.cue_id,
+                 "cue_ll": None if cue is None else list(cue.position(now)[:2])}
         try:
             sock.sendto(json.dumps(reply).encode(), addr)
         except OSError:

@@ -221,6 +221,10 @@ class FlightLoop:
         self.last_known_s = 15.0  # after the base's sensors lose the drone, fly to where they last had it this long
         self.last_known = False
         self._had_cue_or_lock = False
+        self.cue_jump_mps = 30.0  # a cue moving faster than this between updates is bad data
+        self.cue_settle_s = 5.0
+        self._cue_seen: dict[int, tuple[float, float, float]] = {}
+        self._last_good_cue: Cue | None = None
         self._router = None
         self._route: tuple[float, tuple, float] | None = None  # (when, aim point, length)
 
@@ -257,16 +261,39 @@ class FlightLoop:
                     best, best_err = cue, err
         return best
 
+    def _cue_plausible(self, cue: Cue, now: float) -> bool:
+        """A cue whose track jumped faster than any small drone flies is bad data (the base's
+        tracker re-associated it to clutter); ignore it until it settles or `cue_settle_s` pass."""
+        lat, lon, _ = cue.position(now)
+        prev = self._cue_seen.get(cue.track_id)
+        if prev is not None:
+            t0, plat, plon = prev
+            jump = math.hypot(*offset_m(plat, plon, lat, lon))
+            if jump / max(0.5, now - t0) > self.cue_jump_mps and now - t0 < self.cue_settle_s:
+                return False
+        self._cue_seen[cue.track_id] = (now, lat, lon)
+        return True
+
     def _cue_to_follow(self, pose: DroneState, now: float) -> Cue | None:
         cue = self.cues.get(self.cue_id, now)
-        if cue is not None:
+        if cue is not None and self._cue_plausible(cue, now):
+            self._last_good_cue = cue
             return cue
-        fresh = self.cues.fresh(now)
+        fresh = [c for c in self.cues.fresh(now) if c.track_id != self.cue_id or cue is None]
+        fresh = [c for c in fresh if self._cue_plausible(c, now)]
         if not fresh:
             return None
         selected = [c for c in fresh if c.selected]
-        pick = selected[0] if selected else min(fresh, key=lambda c: self._relative(c, pose, now).range_m)
+        if selected:
+            pick = selected[0]
+        elif self._last_good_cue is not None and now - self._last_good_cue.rx_t < self.last_known_s:
+            # another track near where the drone last believably was (the base split or renumbered it)
+            glat, glon, _ = self._last_good_cue.position(now)
+            pick = min(fresh, key=lambda c: math.hypot(*offset_m(glat, glon, *c.position(now)[:2])))
+        else:
+            pick = min(fresh, key=lambda c: self._relative(c, pose, now).range_m)
         self.cue_id = pick.track_id
+        self._last_good_cue = pick
         return pick
 
     # -- control side -----------------------------------------------------------------------
@@ -293,7 +320,9 @@ class FlightLoop:
         if pose is not None:
             pose.t = now if not pose.t else pose.t
             self.pose = pose
-            if self.home is None:
+            if self.home is None or (getattr(self.fc, "can_launch", False) and not self.fc.armed()):
+                # home is where it stands until it arms (as ArduPilot sets its own home at arming), so an
+                # early, still-settling fix can't become the fence's centre
                 self.home = (pose.lat, pose.lon)
 
         # what to fly on: the camera lock, else a cue
@@ -312,7 +341,8 @@ class FlightLoop:
                 if cue is None and self._had_cue_or_lock:
                     # the base's sensors lost it too: go to where they last had it (moved on along its
                     # velocity for up to 2 s) rather than stop and hover
-                    cue = self.cues.last_known(self.cue_id, self.last_known_s, now)
+                    good = self._last_good_cue
+                    cue = good if good is not None and good.age(now) <= self.last_known_s else None
                     self.last_known = cue is not None
                 if cue is not None:
                     cue_meas = from_cue(self._relative(cue, pose, now), cue.track_id)

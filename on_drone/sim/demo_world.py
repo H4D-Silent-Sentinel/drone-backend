@@ -64,7 +64,7 @@ def _grid_world(seed: int) -> dict:
 
 
 def _tai_world(name: str) -> dict:
-    from on_drone.sim.cities import CITIES, buildings, street
+    from on_drone.sim.cities import CITIES, buildings, street, style
     cfg = CITIES[name]
     city = buildings(name)
     hq = city[-1]
@@ -82,6 +82,7 @@ def _tai_world(name: str) -> dict:
         "chaser": {"search_alt_m": cfg["hMax"] + 8.0, "camera_tilt_deg": -25.0, "height_offset_m": 10.0,
                    "standoff_m": 15.0},
         "boxes": [[b.x0, b.y0, b.x1, b.y1, round(b.h, 2)] for b in city],
+        "style": style(name),  # Tai's colours, so the views look like his Range
         "route": route,
         "nodes": [{"id": i, "e": e, "n": n, "height_m": 3.0}
                   for i, (e, n) in ((k, street(name, a, b)) for k, a, b in CITY_NODES)],

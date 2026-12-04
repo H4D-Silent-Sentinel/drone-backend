@@ -80,6 +80,7 @@ class State:
                 "inside": inside, "routing": bool(ch.get("routing")), "source": ch.get("source"), "cue": None,
                 "stale": time.time() - self.last_msg > 2.0,
                 "landed": getattr(self.target, "done", False),
+                "debug": {k: ch.get(k) for k in ("limited", "cmd", "bearing_deg", "cue_id", "cue_ll", "range_m")},
             }
 
 
@@ -199,12 +200,13 @@ def world_feeds(st: State, cam: CameraSim, truth_to, chaser_to, seed: int) -> No
         k += 1
 
 
-def page(buildings, hfov: float, tilt: float, demo: bool) -> bytes:
-    data = {"live": True, "title": "Full-system demo: chaser" if demo else "ArduPilot SITL, live",
+def page(buildings, hfov: float, tilt: float, demo: bool, style=None, title=None) -> bytes:
+    data = {"live": True, "title": title or ("Full-system demo: chaser" if demo else "ArduPilot SITL, live"),
             "subtitle": ("ArduPilot simulator · simulated camera · ROAREE cues" if demo
                          else "fly with the Tango · buildings are visual only"),
             "world": {"buildings": [[b.x0, b.y0, b.x1, b.y1, b.h] for b in buildings],
-                      "hfov_deg": hfov, "tilt_deg": tilt, "target_size": TARGET_SIZE}}
+                      "hfov_deg": hfov, "tilt_deg": tilt, "target_size": TARGET_SIZE,
+                      **({"style": style} if style else {})}}
     html = (ROOT / "on_drone/sim/viewer.html").read_text()
     return html.replace("__DATA__", json.dumps(data)).encode()
 
@@ -236,7 +238,7 @@ def main() -> int:
                     help="--demo: seconds after the chaser's GPS fix before the target sets off")
     a = ap.parse_args()
 
-    base = BASE
+    base, w = BASE, None
     if a.demo:
         if a.world:
             w = json.loads(Path(a.world).read_text())
@@ -259,7 +261,8 @@ def main() -> int:
     threading.Thread(target=move_target, args=(st, speed, a.start_delay if a.demo else 0.0), daemon=True).start()
     threading.Thread(target=world_feeds, daemon=True, args=(
         st, cam, addr(a.truth_to) if a.demo else None, addr(a.chaser_to) if a.demo else None, a.seed)).start()
-    body = page(buildings, a.hfov, a.camera_tilt, a.demo)
+    body = page(buildings, a.hfov, a.camera_tilt, a.demo, style=(w or {}).get("style"),
+                title=None if not w else f"Chaser: {w['name'].split(': ', 1)[-1]}")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

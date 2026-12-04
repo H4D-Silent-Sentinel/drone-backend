@@ -211,3 +211,62 @@ def test_flies_to_last_known_position_when_the_base_loses_it():
     assert 2.5 < reasons["last_known_position"] < 4.0  # once the cue is 3 s old
     assert fc.pos[1] > 60  # kept going north toward the last report (it used to stop ~20 m out)
     assert loop.reason in ("lost_track", "lost_track_hold")  # and stopped after 15 s
+
+
+def test_ignores_a_cue_that_teleports():
+    """The base's track jumps 200 m in a second (clutter): the pursuer keeps the last believable cue."""
+    from on_drone.control.pursuit import PursuitConfig, PursuitController
+    from on_drone.cues import CueBook
+    from on_drone.flight_loop import FlightLoop
+    from on_drone.fc_interface.mavlink import MavlinkConfig
+    from on_drone.geo import move
+    from on_drone.sim.city import ORIGIN, SimFC
+    from on_drone.sim.closed_loop import _Link, _Tango
+
+    t = [0.0]
+    fc = SimFC((0.0, 0.0, 20.0), 0.0, MavlinkConfig(max_speed_mps=8))
+    link = _Link()
+    loop = FlightLoop(fc, PursuitController(PursuitConfig()), tango=_Tango(), link=link, log=lambda *_: None,
+                      clock=lambda: t[0], cues=CueBook(clock=lambda: t[0]), max_speed_mps=8)
+    cue = lambda e, n: {"type": "cue", "track_id": 5, "lat": move(*ORIGIN, e, n)[0],  # noqa: E731
+                        "lon": move(*ORIGIN, e, n)[1], "alt_m": 20, "radar_age_s": 0.0}
+    link.inbox.append(cue(0.0, 100.0))
+    for k in range(30):
+        t[0] = k / 30
+        loop.tick(t[0])
+    link.inbox.append(cue(200.0, 100.0))  # 200 m east in one second
+    for k in range(30, 60):
+        t[0] = k / 30
+        loop.tick(t[0])
+    good = loop._last_good_cue
+    assert good is not None and abs(good.lon - move(*ORIGIN, 0.0, 100.0)[1]) < 1e-6
+
+
+def test_home_is_where_it_stands_until_armed():
+    """A first, still-settling fix must not become the fence's centre: home follows the aircraft on the
+    ground and freezes when it arms (backends that report arming)."""
+    from on_drone.control.pursuit import PursuitConfig, PursuitController
+    from on_drone.flight_loop import FlightLoop, SafetyLimits
+    from on_drone.fc_interface.mavlink import MavlinkConfig
+    from on_drone.sim.city import SimFC
+    from on_drone.sim.closed_loop import _Tango
+
+    class FC(SimFC):
+        can_launch = True
+        is_armed = False
+
+        def armed(self):
+            return self.is_armed
+
+    fc = FC((0.0, 0.0, 0.0), 0.0, MavlinkConfig())
+    loop = FlightLoop(fc, PursuitController(PursuitConfig()), tango=_Tango(), link=None, log=lambda *_: None,
+                      clock=lambda: 0.0, limits=SafetyLimits(fence_radius_m=100.0))
+    loop.tick(0.0)
+    fc.pos = [5000.0, 0.0, 0.0]  # the first fix was far off; the settled one is here
+    loop.tick(0.1)
+    fc.is_armed = True
+    loop.tick(0.2)
+    home = loop.home
+    fc.pos = [5050.0, 0.0, 20.0]
+    loop.tick(0.3)
+    assert loop.home == home and loop.limited != "fence"

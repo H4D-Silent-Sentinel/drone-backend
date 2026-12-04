@@ -48,7 +48,7 @@
       <span style="--c:#e5484d">target drone</span>
       <span style="--c:#b48cf2">bird</span>
       <span style="--c:#f0a020">ROAREE cue</span>
-      <span style="--c:#5b6472">buildings (darker = taller)</span>
+      <span style="--c:#5b6472" id="bld-legend">buildings (darker = taller)</span>
     </div>
   </section>
   <section class="panel">
@@ -85,20 +85,33 @@ renderer.setSize(camCanvas.width, camCanvas.height, false);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9cc3e6);
 scene.fog = new THREE.Fog(0x9cc3e6, 250, 900);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 0.9));
-const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(200, 400, 100); scene.add(sun);
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x6f7a68 }));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 0.55));
+const sun = new THREE.DirectionalLight(0xfff4e0, 0.55); sun.position.set(200, 400, 100); scene.add(sun);
+const ST = W.style || null;  // Tai's Range look for his cities: ground, sidewalks, each building's colour
+if (ST) { const l = document.getElementById('bld-legend'); l.textContent = "buildings (Tai's Range colours)"; l.style.setProperty('--c', ST.colors[0]); }
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: ST ? ST.ground : 0x6f7a68 }));
 ground.rotation.x = -Math.PI / 2; scene.add(ground);
 const toThree = (e, n, u) => new THREE.Vector3(e, u, -n);
 const maxH = Math.max(1, ...W.buildings.map(b => b[4]));
-for (const [x0, y0, x1, y1, h] of W.buildings) {
-  const shade = 0.62 - 0.28 * (h / maxH);
-  const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h, y1 - y0),
-    new THREE.MeshLambertMaterial({ color: new THREE.Color(shade, shade + 0.02, shade + 0.05) }));
-  m.position.copy(toThree((x0 + x1) / 2, (y0 + y1) / 2, h / 2)); scene.add(m);
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x2b3038 }));
-  edges.position.copy(m.position); scene.add(edges);
+if (ST) {  // sidewalks: one slab per block, like his streets
+  const [bx, bz, street, rings] = ST.block, walk = new THREE.MeshLambertMaterial({ color: ST.walk });
+  const slab = new THREE.BoxGeometry(bx + 4, 0.3, bz + 4);
+  for (let o = -rings; o <= rings; o++) for (let a = -rings; a <= rings; a++) {
+    const m = new THREE.Mesh(slab, walk); m.position.set(o * (bx + street), 0.15, a * (bz + street)); scene.add(m);
+  }
 }
+W.buildings.forEach(([x0, y0, x1, y1, h], i) => {
+  const shade = 0.62 - 0.28 * (h / maxH);
+  const glass = ST && ST.glass[i];
+  const color = ST ? new THREE.Color(ST.colors[i]) : new THREE.Color(shade, shade + 0.02, shade + 0.05);
+  const mat = glass ? new THREE.MeshPhongMaterial({ color, shininess: 90, specular: 0x8899aa })
+                    : new THREE.MeshLambertMaterial({ color });
+  const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h, y1 - y0), mat);
+  m.position.copy(toThree((x0 + x1) / 2, (y0 + y1) / 2, h / 2)); scene.add(m);
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry),
+    new THREE.LineBasicMaterial({ color: ST ? color.clone().multiplyScalar(0.6) : 0x2b3038 }));
+  edges.position.copy(m.position); scene.add(edges);
+});
 function quad(size, color) {   // a small X-frame quad with four rotor discs, real size in meters
   const g = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ color });
   const arm = new THREE.BoxGeometry(size, size * 0.06, size * 0.08);
@@ -135,14 +148,18 @@ function msc() { return Math.min(map.width / (bx1 - bx0), map.height / (by1 - by
 const trail = { chaser: [], target: [] };
 
 function drawMap(f) {
-  mctx.fillStyle = '#11141a'; mctx.fillRect(0, 0, map.width, map.height);
-  for (const [x0, y0, x1, y1, h] of W.buildings) {
+  mctx.fillStyle = ST ? ST.ground : '#11141a'; mctx.fillRect(0, 0, map.width, map.height);
+  const big = W.buildings.length < 60;  // height labels only where they fit
+  W.buildings.forEach(([x0, y0, x1, y1, h], i) => {
     const k = 0.42 - 0.22 * (h / maxH);
-    mctx.fillStyle = `rgb(${Math.round(255 * k)},${Math.round(255 * (k + 0.02))},${Math.round(255 * (k + 0.06))})`;
+    mctx.fillStyle = ST ? ST.colors[i] : `rgb(${Math.round(255 * k)},${Math.round(255 * (k + 0.02))},${Math.round(255 * (k + 0.06))})`;
     mctx.fillRect(mx(x0), my(y1), mx(x1) - mx(x0), my(y0) - my(y1));
-    mctx.fillStyle = '#9aa3ad'; mctx.font = '18px sans-serif'; mctx.textAlign = 'center';
-    mctx.fillText(Math.round(h) + ' m', (mx(x0) + mx(x1)) / 2, (my(y0) + my(y1)) / 2 + 6);
-  }
+    if (ST) { mctx.strokeStyle = 'rgba(0,0,0,.35)'; mctx.lineWidth = 1; mctx.strokeRect(mx(x0), my(y1), mx(x1) - mx(x0), my(y0) - my(y1)); }
+    if (big) {
+      mctx.fillStyle = '#9aa3ad'; mctx.font = '18px sans-serif'; mctx.textAlign = 'center';
+      mctx.fillText(Math.round(h) + ' m', (mx(x0) + mx(x1)) / 2, (my(y0) + my(y1)) / 2 + 6);
+    }
+  });
   const line = (pts, color) => { if (pts.length < 2) return; mctx.strokeStyle = color; mctx.lineWidth = 2; mctx.beginPath();
     pts.forEach((p, i) => i ? mctx.lineTo(mx(p[0]), my(p[1])) : mctx.moveTo(mx(p[0]), my(p[1]))); mctx.stroke(); };
   line(trail.target, 'rgba(229,72,77,.45)'); line(trail.chaser, 'rgba(76,154,255,.45)');
