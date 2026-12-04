@@ -5,6 +5,7 @@ through this code. This backend:
 
   reads  RC_CHANNELS   what the FC receives from the Tango (sticks, mode switch, link quality)
   reads  HEARTBEAT     the FC's current flight mode and armed state
+  reads  GLOBAL_POSITION_INT + ATTITUDE   where the drone is and how it is tilted (pose())
   sends  velocity      SET_POSITION_TARGET_LOCAL_NED in the body frame, ONLY while the FC is in GUIDED
 
 Why velocity setpoints and not RC_CHANNELS_OVERRIDE: in ArduPilot an RC override replaces the
@@ -30,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 
 from on_drone.fc_interface.base import FlightController, StickCommand
+from on_drone.geo import DroneState
 from on_drone.modes.rc import RcChannels
 
 GUIDED = "GUIDED"
@@ -43,10 +45,15 @@ class MavlinkConfig:
     max_climb_mps: float = 2.0  # |throttle| = 1 -> this climb or sink rate
     max_yaw_rate_dps: float = 60.0  # |yaw| = 1 -> this turn rate
     hand_back_mode: str = "LOITER"  # where hand_back() puts the FC: the pilot flies, GPS holds position
+    # add "standoff": <channel> to read the pilot's follow-distance knob from the radio,
+    # and "assist": <channel> for the 2-position yaw-assist switch
     rc_map: dict = field(default_factory=lambda: {"roll": 1, "pitch": 2, "throttle": 3, "yaw": 4, "mode": 5})
     heartbeat_timeout_s: float = 2.0
     rc_timeout_s: float = 1.0
-    rc_rate_hz: float = 20.0
+    pose_timeout_s: float = 1.0
+    pose_rate_hz: float = 20.0
+    rc_rate_hz: float = 50.0  # yaw assist flies the pilot's sticks through this stream
+    pitch_forward_low: bool = True  # ArduPilot: pitch stick forward lowers the PWM
 
 
 def _clip(v: float, lo: float = -1.0, hi: float = 1.0) -> float:
@@ -84,6 +91,8 @@ class MavlinkFlightController(FlightController):
         self._hb_t: float | None = None
         self._rc: dict | None = None
         self._rc_t: float | None = None
+        self._pos: dict | None = None  # GLOBAL_POSITION_INT
+        self._att: dict | None = None  # ATTITUDE
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.sent = 0  # setpoints sent (for status and tests)
@@ -123,6 +132,10 @@ class MavlinkFlightController(FlightController):
         interval_us = int(1e6 / self.cfg.rc_rate_hz)
         m.command_long_send(self.conn.target_system, self.conn.target_component,
                             511, 0, 65, interval_us, 0, 0, 0, 0, 0)  # MAV_CMD_SET_MESSAGE_INTERVAL, RC_CHANNELS
+        pose_us = int(1e6 / self.cfg.pose_rate_hz)
+        for msg_id in (33, 30):  # GLOBAL_POSITION_INT, ATTITUDE
+            m.command_long_send(self.conn.target_system, self.conn.target_component,
+                                511, 0, msg_id, pose_us, 0, 0, 0, 0, 0)
 
     def _heartbeat(self) -> None:  # the FC's GCS failsafe and our link status both rely on it
         while not self._stop.wait(1.0):
@@ -140,7 +153,8 @@ class MavlinkFlightController(FlightController):
 
     def poll(self, timeout: float = 0.0) -> None:
         """Read one message (if any) and update state. Called by the reader thread."""
-        msg = self.conn.recv_match(type=["HEARTBEAT", "RC_CHANNELS"], blocking=timeout > 0, timeout=timeout)
+        msg = self.conn.recv_match(type=["HEARTBEAT", "RC_CHANNELS", "GLOBAL_POSITION_INT", "ATTITUDE"],
+                                   blocking=timeout > 0, timeout=timeout)
         if msg is None:
             return
         now = self.clock()
@@ -152,6 +166,14 @@ class MavlinkFlightController(FlightController):
                 self._mode = mavutil.mode_string_v10(msg)
                 self._armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
                 self._hb_t = now
+        elif msg.get_type() == "GLOBAL_POSITION_INT":
+            with self._lock:
+                self._pos = {"lat": msg.lat / 1e7, "lon": msg.lon / 1e7, "alt": msg.relative_alt / 1000.0,
+                             "hdg": None if msg.hdg == 65535 else msg.hdg / 100.0, "t": now}
+        elif msg.get_type() == "ATTITUDE":
+            with self._lock:
+                self._att = {"roll": math.degrees(msg.roll), "pitch": math.degrees(msg.pitch),
+                             "yaw": math.degrees(msg.yaw) % 360.0, "t": now}
         else:
             chans = {i: getattr(msg, f"chan{i}_raw", 0) for i in range(1, 19)}
             with self._lock:
@@ -171,6 +193,17 @@ class MavlinkFlightController(FlightController):
         with self._lock:
             return self._armed
 
+    def pose(self) -> DroneState | None:
+        """Position (above home) and attitude, or None if either is stale."""
+        with self._lock:
+            pos, att = self._pos, self._att
+        now = self.clock()
+        if pos is None or att is None or now - pos["t"] > self.cfg.pose_timeout_s \
+                or now - att["t"] > self.cfg.pose_timeout_s:
+            return None
+        return DroneState(lat=pos["lat"], lon=pos["lon"], alt_m=pos["alt"], heading_deg=att["yaw"],
+                          pitch_deg=att["pitch"], roll_deg=att["roll"], t=min(pos["t"], att["t"]))
+
     def in_guided(self) -> bool | None:
         """True / False when the FC is heard from; None when it isn't (treated as not GUIDED)."""
         if not self.healthy():
@@ -186,8 +219,11 @@ class MavlinkFlightController(FlightController):
         c, m = rc["chans"], self.cfg.rc_map
         rssi = rc["rssi"]
         lq = 100.0 if rssi in (None, 255) else rssi * 100.0 / 254.0  # 255 = FC doesn't know
+        standoff = c.get(m["standoff"]) if m.get("standoff") else None
+        assist = c.get(m["assist"]) if m.get("assist") else None
         return RcChannels(roll=c[m["roll"]], pitch=c[m["pitch"]], yaw=c[m["yaw"]],
-                          throttle=c[m["throttle"]], mode_switch=c[m["mode"]], lq=lq)
+                          throttle=c[m["throttle"]], mode_switch=c[m["mode"]], lq=lq,
+                          standoff=standoff or None, assist=assist or None)
 
     # -- commands -----------------------------------------------------------------------
     def send_sticks(self, cmd: StickCommand) -> None:

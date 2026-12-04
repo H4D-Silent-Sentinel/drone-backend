@@ -194,3 +194,34 @@ class CropAndResponseTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RecheckTests(VerifierTests):
+    def test_rejected_track_yolo_still_trusts_is_reviewed_again(self):
+        self.reply = dict(is_drone=False, label='bird')
+        self.update()
+        self.now = .6
+        self.update()
+        self.wait_reply('rejected')
+        self.reply = dict(is_drone=True, label='drone')
+        for _ in range(10):  # one second of frames
+            self.now += .1
+            self.update()
+        self.assertEqual(len(self.calls), 1)  # not yet: too soon
+        for _ in range(int(DroneVerifier.RECHECK_S * 10)):
+            self.now += .1
+            self.update()
+        self.assertEqual(self.wait_reply('confirmed')['status'], 'confirmed')
+        self.assertEqual(len(self.calls), 2)
+
+    def test_recheck_on_request(self):
+        self.reply = dict(is_drone=False, label='bird')
+        self.update()
+        self.now = .6
+        self.update()
+        self.wait_reply('rejected')
+        self.verifier.recheck(1)
+        self.now += .1
+        self.assertEqual(self.update()['status'], 'pending')
+        self.wait_reply('rejected')
+        self.assertEqual(len(self.calls), 2)

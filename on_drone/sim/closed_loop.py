@@ -1,0 +1,217 @@
+"""Closed-loop test of the real pursuer code in a simulated street grid.
+
+The real FlightLoop, PursuitController, ModeManager and TargetLock fly a simulated
+multirotor (SimFC). What its camera sees depends on where it flew, so this tests the
+whole chain: detection -> lock -> commands -> motion -> what the camera sees next.
+
+  python -m on_drone.sim.closed_loop                 # the standard scenarios, side by side
+  python -m on_drone.sim.closed_loop --seconds 300 --seeds 5
+
+Scores per run:
+  in view      share of the time the target was in the camera (in frame, not behind a building)
+  locked       share of the time the lock was on the target; on the bird = false lock
+  following    share of the time the pursuer was flying after it (camera or cue)
+  first lock   seconds until the camera first locked the target
+  hidden       times the target went behind a building while being followed, and the share
+               of those where the camera had it again within 10 s
+  range        median distance while locked
+  wall hits    times the pursuer flew into a building (the sim lets it pass through)
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import random
+import statistics
+from dataclasses import dataclass, field
+
+from on_drone.control.pursuit import CameraModel, PursuitConfig, PursuitController, TrackObservation
+from on_drone.cues import CueBook
+from on_drone.flight_loop import FlightLoop, SafetyLimits
+from on_drone.modes.manager import FlightMode
+from on_drone.sim.city import (ORIGIN, CameraSim, CueFeed, Mover, SimFC, VlmSim, YoloSim, blocked,
+                               street_grid, street_route)
+from on_drone.target_lock import TargetLock
+from on_drone.telemetry.tango_link import TangoSticks
+
+RATE = 30.0  # control and physics ticks per second
+FPS = 15.0  # camera frames per second
+
+
+class _Tango:
+    """The pilot's switch held at autonomous."""
+
+    def __init__(self):
+        self.sticks = TangoSticks(t=0.0, connected=True, switch_autonomous=True, stick_deflection=0.0, throttle=0.5)
+
+    def poll(self):
+        pass
+
+    def reading(self, now=None):
+        return self.sticks
+
+    def send_status(self, s):
+        pass
+
+
+class _Link:
+    """ROAREE link stand-in: cues in, telemetry out (dropped)."""
+
+    def __init__(self):
+        self.inbox = []
+
+    def poll_cue(self):
+        return self.inbox.pop(0) if self.inbox else None
+
+    def send_visual(self, **kw):
+        pass
+
+
+@dataclass
+class Scenario:
+    name: str
+    start: tuple  # pursuer start (e, n, up)
+    heading_deg: float = 0.0
+    cues: bool = True
+    search_alt_m: float | None = None
+    camera_tilt_deg: float = 0.0
+    height_offset_m: float = 0.0
+    walls: bool = False  # give the pursuer the building map (virtual walls)
+    false_reject: float = 0.15
+    max_speed_mps: float = 12.0
+    assumed_size_m: float = 0.35  # what the pursuer is told the target's size is (the real one is 0.35 m)
+    pursuit: dict = field(default_factory=dict)  # PursuitConfig overrides
+    standoff_m: float = 15.0
+
+
+SCENARIOS = [
+    Scenario("camera only, starts behind it", start=(10.0, -30.0, 25.0), cues=False),
+    Scenario("camera + ROAREE cues, starts behind it", start=(10.0, -30.0, 25.0)),
+    Scenario("hand-off: starts 250 m away, cues only", start=(-180.0, -170.0, 25.0), heading_deg=45.0),
+    Scenario("camera + cues + building map", start=(10.0, -30.0, 25.0), walls=True),
+    Scenario("hand-off + building map", start=(-180.0, -170.0, 25.0), heading_deg=45.0, walls=True),
+    Scenario("hand-off, overwatch above rooftops", start=(-180.0, -170.0, 25.0), heading_deg=45.0,
+             search_alt_m=80.0, camera_tilt_deg=-40.0, height_offset_m=45.0, standoff_m=60.0),
+]
+
+
+def run(sc: Scenario, seconds: float = 180.0, seed: int = 1) -> dict:
+    rng = random.Random(seed)
+    city = street_grid(seed=seed)
+    target = Mover(street_route(alt_m=25.0), speed_mps=7.0)
+    bird = Mover([(150, 70, 20), (190, 70, 22), (190, 110, 20), (150, 110, 22)], speed_mps=6.0)
+    cam = CameraSim(tilt_deg=sc.camera_tilt_deg)
+    from on_drone.fc_interface.mavlink import MavlinkConfig
+    fc = SimFC(sc.start, sc.heading_deg, MavlinkConfig(max_speed_mps=sc.max_speed_mps))
+    clock = [0.0]
+    link = _Link()
+    cfg = PursuitConfig(camera=CameraModel(hfov_deg=cam.hfov_deg, tilt_deg=cam.tilt_deg),
+                        target_span_m=sc.assumed_size_m,
+                        standoff_m=sc.standoff_m, height_offset_m=sc.height_offset_m, max_speed_mps=sc.max_speed_mps,
+                        **sc.pursuit)
+    loop = FlightLoop(fc, PursuitController(cfg), tango=_Tango(), link=link, log=lambda *_: None,
+                      clock=lambda: clock[0], cues=CueBook(clock=lambda: clock[0]),
+                      limits=SafetyLimits(alt_min_m=5.0, search_alt_m=sc.search_alt_m,
+                                          obstacles=[(b.x0, b.y0, b.x1, b.y1, b.h) for b in city] if sc.walls else [],
+                                          obstacle_origin=ORIGIN if sc.walls else None),
+                      max_speed_mps=sc.max_speed_mps)
+    yolo, vlm = YoloSim(rng), VlmSim(rng, false_reject=sc.false_reject)
+    lock = TargetLock(clock=lambda: clock[0])
+    lock.recheck = vlm.recheck
+    feed = CueFeed(rng, enabled=sc.cues)
+
+    ticks = int(seconds * RATE)
+    n_view = n_lock = n_false = n_follow = 0
+    first_lock = None
+    ranges = []
+    hits, inside = 0, False
+    hidden_events, recovered = 0, 0
+    hidden_since = None
+    was_visible = False
+    for k in range(ticks):
+        t = k / RATE
+        clock[0] = t
+        target.step(1 / RATE)
+        bird.step(1 / RATE)
+        feed.step(t, target)
+        link.inbox.extend(feed.due(t))
+
+        tp = cam.project(fc, target.pos, 0.35)
+        occluded = blocked(fc.pos, target.pos, city)
+        visible = tp is not None and not occluded and tp[1] >= 2
+        if k % int(RATE / FPS) == 0:
+            dets = []
+            for name, mover, size, conf in (("target", target, 0.35, 0.85), ("bird", bird, 0.3, 0.45)):
+                p = cam.project(fc, mover.pos, size)
+                if p is not None and not blocked(fc.pos, mover.pos, city):
+                    d = yolo.detect(name, p, t, conf)
+                    if d:
+                        dets.append(d)
+            vlm.update(dets, t)
+            locked = lock.update(dets, t, cue_match=lambda d: loop.cue_match(d, cam.width, cam.height))
+            obs = None
+            if locked is not None:
+                x1, y1, x2, y2 = locked["box"]
+                obs = TrackObservation(x1, y1, x2, y2, cam.width, cam.height, locked["conf"], locked["id"])
+            loop.offer(obs, locked, t)
+        loop.tick(t)
+        fc.step(1 / RATE)
+
+        following = loop.mode is FlightMode.AUTONOMOUS and loop.reason in ("tracking", "following_cue",
+                                                                           "lost_track_hold")
+        cur = None if lock.locked_id is None else next(
+            (n for n, (i, _) in yolo.ids.items() if i == lock.locked_id), None)
+        n_view += visible
+        n_follow += following
+        if cur == "target":
+            n_lock += 1
+            first_lock = t if first_lock is None else first_lock
+            ranges.append(math.dist(fc.pos, target.pos))
+        elif cur == "bird":
+            n_false += 1
+        if first_lock is not None:  # occlusion episodes once the chase is on
+            if was_visible and not visible and occluded and following:
+                hidden_events, hidden_since = hidden_events + 1, t
+            if hidden_since is not None and visible:
+                recovered += (t - hidden_since) <= 10.0
+                hidden_since = None
+        was_visible = visible
+        now_inside = any(b.contains(fc.pos) for b in city)
+        hits += now_inside and not inside
+        inside = now_inside
+    return {
+        "in view": n_view / ticks, "locked": n_lock / ticks, "false lock": n_false / ticks,
+        "following": n_follow / ticks, "first lock s": first_lock,
+        "hidden": hidden_events, "recovered <10 s": recovered,
+        "range m": statistics.median(ranges) if ranges else None, "wall hits": hits,
+        "learned size m": loop.pursuit.learned_span_m,
+    }
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--seconds", type=float, default=180.0)
+    ap.add_argument("--seeds", type=int, default=3, help="runs per scenario (different cities and noise)")
+    a = ap.parse_args(argv)
+    keys = ["in view", "locked", "false lock", "following", "first lock s", "hidden", "recovered <10 s",
+            "range m", "wall hits"]
+    print(f"{'scenario':42s} " + " ".join(f"{k:>11s}" for k in keys))
+    for sc in SCENARIOS:
+        runs = [run(sc, a.seconds, seed) for seed in range(1, a.seeds + 1)]
+        row = []
+        for k in keys:
+            vals = [r[k] for r in runs if r[k] is not None]
+            if not vals:
+                row.append(f"{'—':>11s}")
+            elif k in ("hidden", "recovered <10 s", "wall hits"):
+                row.append(f"{sum(vals):>11d}")
+            elif k in ("first lock s", "range m"):
+                row.append(f"{statistics.median(vals):>11.1f}")
+            else:
+                row.append(f"{100 * statistics.mean(vals):>10.0f}%")
+        print(f"{sc.name:42s} " + " ".join(row))
+
+
+if __name__ == "__main__":
+    main()

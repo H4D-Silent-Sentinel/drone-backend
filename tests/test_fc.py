@@ -18,3 +18,13 @@ def test_unknown_backend_raises():
         assert False, "expected ValueError"
     except ValueError as exc:
         assert "unknown FC backend" in str(exc)
+
+
+def test_unbuilt_backends_refuse_instead_of_pretending():
+    import pytest
+    from on_drone.fc_interface.base import create_backend
+    for name in ("msp", "crsf"):
+        fc = create_backend(name)
+        with pytest.raises(NotImplementedError):
+            fc.connect()
+        assert fc.healthy() is False

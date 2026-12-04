@@ -223,3 +223,33 @@ def test_bench_backend_uses_the_laptop_link(switch, deflection, expect):
     got = m.update(mode_inputs(NullFlightController(), _LaptopTango(switch, deflection),
                                has_track=True, bench_autonomous=not switch))
     assert got is expect
+
+
+def test_moving_the_throttle_after_engaging_is_a_breakout():
+    m = ModeManager()
+    fc, conn = fc_with(heartbeat("GUIDED"), rc(mode_sw=2000, throttle=1500))
+    assert m.update(mode_inputs(fc, has_track=True, bench_autonomous=False)) is FlightMode.AUTONOMOUS
+    feed(fc, conn, rc(mode_sw=2000, throttle=1800))  # pilot pushes throttle to climb away
+    assert m.update(mode_inputs(fc, has_track=True, bench_autonomous=False)) is FlightMode.MANUAL
+    assert m.reason == "stick_breakout"
+
+
+def test_standoff_knob_read_from_the_radio_when_mapped():
+    fc, _ = fc_with(heartbeat("GUIDED"), rc(mode_sw=2000))
+    assert fc.read_rc().standoff is None
+    fc.cfg.rc_map["standoff"] = 6
+    assert fc.read_rc().standoff is not None
+
+
+def test_pose_from_position_and_attitude():
+    clock = Clock()
+    pos = mav.MAVLink_global_position_int_message(0, int(40.8075e7), int(-73.9626e7), 50000, 22500, 0, 0, 0, 9000)
+    att = mav.MAVLink_attitude_message(0, math.radians(2), math.radians(-8), math.radians(95), 0, 0, 0)
+    fc, conn = fc_with(heartbeat("GUIDED"), clock=clock)
+    assert fc.pose() is None
+    feed(fc, conn, pos, att)
+    p = fc.pose()
+    assert abs(p.lat - 40.8075) < 1e-6 and p.alt_m == 22.5
+    assert abs(p.heading_deg - 95) < 1e-6 and abs(p.pitch_deg + 8) < 1e-6 and abs(p.roll_deg - 2) < 1e-6
+    clock.t += 2.0
+    assert fc.pose() is None  # stale
