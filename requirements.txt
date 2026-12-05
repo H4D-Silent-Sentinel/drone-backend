@@ -17,3 +17,6 @@ mlx-vlm==0.8.0; sys_platform == "darwin" and platform_machine == "arm64"
 mlx==0.32.4; sys_platform == "darwin" and platform_machine == "arm64"
 transformers==5.23.0
 Pillow==13.0.0
+
+# On-drone flight-controller link (ArduPilot over MAVLink): on_drone/fc_interface/mavlink.py
+pymavlink>=2.4.41

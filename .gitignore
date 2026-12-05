@@ -43,3 +43,4 @@ runs/tracking_test*/*
 # Duplicate copies macOS/iCloud makes on sync conflicts ("file 2.py")
 * 2.*
 * 2
+sim_out/
