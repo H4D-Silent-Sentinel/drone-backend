@@ -7,7 +7,11 @@ ArduPilot's simulator, all sensing one target drone in one of Tai's Range cities
 python scripts/demo/full_demo.py                 # Erbil
 python scripts/demo/full_demo.py --city nyc      # nyc (Morningside Heights), dc, doha, or grid
 python scripts/demo/full_demo.py --tango         # you hold the radio: run `tango sitl` too
+python scripts/demo/full_demo.py --tak-ssl       # also on iTAK/ATAK phones (see roaree's README, "TAK")
 ```
+
+`--tak` puts the C2's picture on ATAK (same Wi-Fi, or TCP 8087); `--tak-ssl` adds the SSL port iTAK needs, with a
+package from `python -m sentinel_c2 tak-certs` run in the roaree checkout. Needs roaree with the TAK output (#4).
 
 Open **http://127.0.0.1:8100**: the C2 dashboard on the left, the chaser's view (map from above plus its camera) on the
 right, live status along the top. It opens by itself unless `--no-open`.

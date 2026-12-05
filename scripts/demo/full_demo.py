@@ -264,6 +264,12 @@ def main() -> int:
                     help="the C2 hands the drone to the chaser, which then follows on its camera alone")
     ap.add_argument("--fixed-camera", action="store_true",
                     help="camera fixed to the airframe instead of on a pitch gimbal (to compare)")
+    ap.add_argument("--tak", action="store_true",
+                    help="put the C2's picture on ATAK/iTAK (ROAREE's TAK server, port 8087, and the ATAK mesh)")
+    ap.add_argument("--tak-ssl", action="store_true",
+                    help="with --tak: also SSL on 8089 for iTAK (needs `python -m sentinel_c2 tak-certs` in roaree)")
+    ap.add_argument("--c2-arg", action="append", default=[], metavar="ARG",
+                    help="extra option for ROAREE's city demo (repeatable), e.g. --c2-arg=--tak-affiliation=hostile")
     ap.add_argument("--instance", type=int, default=0,
                     help="run a second copy alongside another simulator: 1 shifts every port up (SITL +10, "
                          "pages +1, C2 ports +100); --tango needs instance 0")
@@ -292,6 +298,12 @@ def main() -> int:
     if busy:
         sys.exit(f"ports in use: {', '.join(busy)}. Stop whatever holds them (an earlier demo, ROAREE's own "
                  "dashboard, a simulator) and run again; `lsof -nP -i :PORT` shows who.")
+    tak_args = (["--tak"] if a.tak or a.tak_ssl else []) + (["--tak-ssl"] if a.tak_ssl else [])
+    if tak_args and I:
+        sys.exit("--tak runs one TAK server (ports 8087/8089); use it with instance 0 only")
+    if a.tak_ssl and not (Path(a.roaree) / "tak-certs" / "server.pem").exists():
+        sys.exit(f"--tak-ssl needs certificates: in {a.roaree} run "
+                 "`python -m sentinel_c2 tak-certs --host <this Mac's IP> --user <name>`")
     world = OUT / "world.json"
     W = write_world(str(world), a.seed, a.city)
     CH = W["chaser"]
@@ -334,7 +346,7 @@ def main() -> int:
                                       "--visual-port", str(P.visual), "--cue-port", str(P.cue),
                                       "--radar-port", str(P.radar), "--operator-port", str(P.operator),
                                       "--truth-port", str(P.truth), "--ui-port", str(P.c2_ui),
-                                      "--no-open"], Path(a.roaree)))
+                                      "--no-open", *tak_args, *a.c2_arg], Path(a.roaree)))
 
         print("4/5 chaser (real on-drone program)", flush=True)
         procs.append(start("chaser", [sys.executable, "-u", "-m", "on_drone.main", "--backend", "mavlink",
