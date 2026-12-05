@@ -95,6 +95,8 @@ class Scenario:
     crop: bool = False  # full-resolution crop pass around the predicted target
     visual_last_known: bool = True  # the camera's own fixes as last known position
     wall_margin_m: float = 4.0
+    imgsz: int = 640  # the model's input size on the full frame (with `detector`)
+    detector: str | None = None  # size_curve.py output: a real model's measured detection instead of the ideal one
 
 
 SCENARIOS = [
@@ -139,7 +141,9 @@ def run(sc: Scenario, seconds: float = 180.0, seed: int = 1, record: list | None
                                           obstacle_origin=origin if sc.walls else None,
                                           wall_margin_m=sc.wall_margin_m),
                       max_speed_mps=sc.max_speed_mps)
-    yolo, vlm = YoloSim(rng), VlmSim(rng, false_reject=sc.false_reject)
+    from on_drone.sim.city import measured_curve
+    yolo = YoloSim(rng, curve=measured_curve(sc.detector) if sc.detector else None, imgsz=sc.imgsz)
+    vlm = VlmSim(rng, false_reject=sc.false_reject)
     lock = TargetLock(clock=lambda: clock[0])
     lock.recheck = vlm.recheck
     if sc.handover:

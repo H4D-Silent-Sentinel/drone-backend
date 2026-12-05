@@ -9,9 +9,11 @@ for a given seed.
 from __future__ import annotations
 
 import collections
+import json
 import math
 import random
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from on_drone.fc_interface.base import FlightController, StickCommand
 from on_drone.fc_interface.mavlink import MavlinkConfig, velocity_setpoint
@@ -197,13 +199,47 @@ class CameraSim:
         return (cx - span / 2, cy - span / 2, cx + span / 2, cy + span / 2), span, dist
 
 
+def measured_curve(path, gap: int = 3) -> dict:
+    """Turn scripts/evaluate/size_curve.py output into YoloSim's curve: per size bin (model-input px)
+    the hit rate, the hit rate right after a hit and right after a miss (consecutive frames at most
+    `gap` apart, about one 15 fps camera frame of Det-Fly's footage), and the confidences of hits."""
+    rows = sorted(json.loads(Path(path).expanduser().read_text())["rows"], key=lambda r: r["id"])
+    edges = [0, 4, 8, 16, 32, 64, float("inf")]
+    bins = []
+    for lo, hi in zip(edges, edges[1:]):
+        rs = [r for r in rows if lo <= r["span"] < hi]
+        pairs = [(a, b) for a, b in zip(rows, rows[1:]) if 0 < b["id"] - a["id"] <= gap and lo <= a["span"] < hi
+                 and 0.67 <= b["span"] / max(a["span"], 1e-6) <= 1.5]  # same drone, next frame
+        rate = lambda xs, d: sum(xs) / len(xs) if xs else d  # noqa: E731
+        p = rate([r["hit"] for r in rs], 0.0)
+        bins.append({"lo": lo, "hi": hi, "n": len(rs), "p": p,
+                     "p_after_hit": rate([b["hit"] for a, b in pairs if a["hit"]], p),
+                     "p_after_miss": rate([b["hit"] for a, b in pairs if not a["hit"]], p),
+                     "confs": [r["conf"] for r in rs if r["hit"]]})
+    return {"source": str(path), "bins": bins}
+
+
 class YoloSim:
     """Detections with ByteTrack-like IDs: same ID through gaps under `buffer_s`."""
 
-    def __init__(self, rng: random.Random, buffer_s: float = 1.0):
-        self.rng, self.buffer_s = rng, buffer_s
+    def __init__(self, rng: random.Random, buffer_s: float = 1.0, curve: dict | None = None,
+                 imgsz: int = 640, frame_px: int = 1280):
+        """curve: a real model's measured behaviour (measured_curve()) for the target drone instead of
+        the idealised one: hit rate by size, misses that persist, its confidences."""
+        self.rng, self.buffer_s, self.curve = rng, buffer_s, curve
+        self.scale = imgsz / frame_px  # model-input pixels per camera pixel (imgsz 640 on 1280 px: half)
         self.ids: dict[str, tuple[int, float]] = {}  # object -> (id, last seen)
         self.next_id = 1
+        self.last_hit: dict[str, bool] = {}
+
+    def _measured(self, name: str, model_span: float):
+        """(found?, conf) from the measured curve; model_span is in the model's input pixels."""
+        b = next(b for b in self.curve["bins"] if b["lo"] <= model_span < b["hi"])
+        prev = self.last_hit.get(name)
+        p = b["p"] if prev is None else (b["p_after_hit"] if prev else b["p_after_miss"])
+        hit = self.rng.random() < p
+        self.last_hit[name] = hit
+        return hit, (self.rng.choice(b["confs"]) if hit and b["confs"] else 0.0)
 
     def detect(self, name: str, box_span, t: float, base_conf: float, crop: bool = False):
         """crop: the object is inside a full-resolution crop pass (the model sees it at native size,
@@ -212,15 +248,23 @@ class YoloSim:
             return None
         box, span, _ = box_span
         span_eff = span * 2.0 if crop else span
-        p = 0.95 if span_eff >= 6 else (0.6 if span_eff >= 3 else 0.0)
-        if self.rng.random() > p:
-            return None
+        measured_conf = None
+        if self.curve is not None and name == "target":
+            # full frame at `imgsz` (640 on a 1280 px frame: half size); a crop is at native size
+            hit, measured_conf = self._measured(name, span if crop else span * self.scale)
+            if not hit:
+                return None
+        else:
+            p = 0.95 if span_eff >= 6 else (0.6 if span_eff >= 3 else 0.0)
+            if self.rng.random() > p:
+                return None
         tid, seen = self.ids.get(name, (None, -1e9))
         if tid is None or t - seen > self.buffer_s:
             tid, self.next_id = self.next_id, self.next_id + 1
         self.ids[name] = (tid, t)
         n = lambda: self.rng.gauss(0, 0.5)  # noqa: E731
-        conf = max(0.05, min(0.99, base_conf * (1.0 if span_eff >= 8 else 0.7) + self.rng.gauss(0, 0.05)))
+        conf = measured_conf if measured_conf is not None else max(
+            0.05, min(0.99, base_conf * (1.0 if span_eff >= 8 else 0.7) + self.rng.gauss(0, 0.05)))
         return {"id": tid, "conf": conf, "label": "drone", "box": [box[0] + n(), box[1] + n(), box[2] + n(), box[3] + n()],
                 "_truth": name, "_span": span}
 
