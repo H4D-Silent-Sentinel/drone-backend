@@ -32,7 +32,10 @@ def main():
     from ultralytics import YOLO
     from PIL import Image
     model = YOLO(a.model)
-    files = sorted(p for d in a.images for p in Path(d).expanduser().glob("*.jpg"))
+    files = []
+    for d in map(lambda x: Path(x).expanduser(), a.images):  # folders of images, or YOLO list files
+        files += [Path(x) for x in d.read_text().split()] if d.suffix == ".txt" else list(d.glob("*.jpg"))
+    files.sort()
     rows = []
     for k, f in enumerate(files):
         lab = f.parent.parent / "labels" / (f.stem + ".txt")  # Roboflow: split/images, split/labels
